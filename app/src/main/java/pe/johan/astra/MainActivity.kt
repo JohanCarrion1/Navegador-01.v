@@ -29,6 +29,8 @@ import java.util.concurrent.atomic.AtomicLong
 private const val REQUEST_FILE = 1
 private const val REQUEST_ROLE = 2
 private const val PRIVATE_PROFILE = "incognito"
+private const val ALLOW_ZOOM = "(function(){var m=document.querySelector('meta[name=viewport]');" +
+    "if(m)m.setAttribute('content','width=device-width, initial-scale=1, minimum-scale=0.5, maximum-scale=5, user-scalable=yes');})()"
 
 class Tab(val web: WebView, val incognito: Boolean) {
     var url = ""          // empty = new tab page
@@ -47,6 +49,9 @@ class MainActivity : Activity() {
     private lateinit var root: FrameLayout
     private lateinit var address: EditText
     private lateinit var topBar: LinearLayout
+    private lateinit var bottomBar: LinearLayout
+    private lateinit var exitPill: LinearLayout
+    private var immersive = false
     private lateinit var lock: ImageView
     private lateinit var progress: ProgressBar
     private lateinit var content: FrameLayout
@@ -103,7 +108,7 @@ class MainActivity : Activity() {
         val main = column()
 
         topBar = row().apply { round(FIELD, 10); setPadding(dp(4), 0, dp(4), 0) }
-        lock = ImageView(this).apply { setImageResource(R.drawable.ic_mars); scaleX = 1.7f; scaleY = 1.7f }
+        lock = ImageView(this).apply { setImageResource(R.drawable.mars_globe); scaleX = 0.9f; scaleY = 0.9f }
         topBar.addView(lock, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginStart = dp(4) })
         address = EditText(this).apply {
             hint = "Buscar o escribir una URL"
@@ -134,8 +139,8 @@ class MainActivity : Activity() {
         content.addView(home)
         main.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        val bottom = row()
-        fun slot(v: View) = bottom.addView(FrameLayout(this).apply {
+        bottomBar = row()
+        fun slot(v: View) = bottomBar.addView(FrameLayout(this).apply {
             addView(v, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER))
         }, LinearLayout.LayoutParams(0, dp(54), 1f))
         slot(iconButton(R.drawable.i_home, "Inicio") { goHome() })
@@ -148,15 +153,22 @@ class MainActivity : Activity() {
                 setStroke(dp(2), TXT); cornerRadius = dp(5).toFloat()
             }
         }
-        bottom.addView(FrameLayout(this).apply {
+        bottomBar.addView(FrameLayout(this).apply {
             addView(tabCount, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
             ripple()
             setOnClickListener { showTabs() }
         }, LinearLayout.LayoutParams(0, dp(54), 1f))
         slot(iconButton(R.drawable.i_more, "Menú") { showMenu() })
-        main.addView(bottom)
+        main.addView(bottomBar)
 
         root.addView(main)
+
+        // Floating controls shown only in full screen.
+        exitPill = row().apply { round(Color.argb(190, 30, 30, 32), 26); visibility = View.GONE }
+        exitPill.addView(iconButton(R.drawable.i_back, "Página anterior") { back() })
+        exitPill.addView(iconButton(R.drawable.i_fullscreen_exit, "Salir de pantalla completa") { setImmersive(false) })
+        root.addView(exitPill, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END)
+            .apply { setMargins(0, 0, dp(12), dp(24)) })
         root.setOnApplyWindowInsetsListener { v, insets ->
             if (Build.VERSION.SDK_INT >= 30) {
                 val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout())
@@ -237,7 +249,10 @@ class MainActivity : Activity() {
         current = index
         tabs.forEachIndexed { i, t -> t.web.visibility = if (i == index && t.url.isNotEmpty()) View.VISIBLE else View.GONE }
         home.visibility = if (tab.url.isEmpty()) View.VISIBLE else View.GONE
-        if (tab.url.isEmpty()) refreshHome()
+        if (tab.url.isEmpty()) {
+            if (immersive) setImmersive(false)
+            refreshHome()
+        }
         // Incognito pages are kept out of screenshots and the recent apps preview.
         if (tab.incognito) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -296,11 +311,11 @@ class MainActivity : Activity() {
         address.setText(tab.url)
         val secure = tab.url.startsWith("https://")
         lock.setImageResource(when {
-            tab.url.isEmpty() -> R.drawable.ic_mars
+            tab.url.isEmpty() -> R.drawable.mars_globe
             secure -> R.drawable.i_lock
             else -> R.drawable.i_shield
         })
-        val scale = if (tab.url.isEmpty()) 1.7f else 0.7f
+        val scale = if (tab.url.isEmpty()) 0.9f else 0.7f
         lock.scaleX = scale
         lock.scaleY = scale
         lock.contentDescription = if (secure) "Conexión cifrada" else "Sin cifrar"
@@ -309,8 +324,38 @@ class MainActivity : Activity() {
     }
 
     private fun updateTopBar() {
-        val hide = UrlUtils.hasOwnSearchBar(tab.url) && !address.hasFocus()
+        val hide = immersive || (UrlUtils.hasOwnSearchBar(tab.url) && !address.hasFocus())
         topBar.visibility = if (hide) View.GONE else View.VISIBLE
+    }
+
+    private fun setImmersive(on: Boolean) {
+        immersive = on
+        bottomBar.visibility = if (on) View.GONE else View.VISIBLE
+        exitPill.visibility = if (on) View.VISIBLE else View.GONE
+        if (on) hideKeyboard()
+        updateTopBar()
+        applySystemBars()
+    }
+
+    /** Hides the status and navigation bars in full screen; a swipe from the edge shows them briefly. */
+    private fun applySystemBars() {
+        val hide = immersive || fullscreen != null
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.let {
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (hide) it.hide(WindowInsets.Type.systemBars()) else it.show(WindowInsets.Type.systemBars())
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = if (hide)
+                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            else 0
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applySystemBars()
     }
 
     private fun focusAddress() {
@@ -341,6 +386,7 @@ class MainActivity : Activity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             safeBrowsingEnabled = true
             builtInZoomControls = true
+            textZoom = store.textZoom
             displayZoomControls = false
             useWideViewPort = true
             loadWithOverviewMode = true
@@ -380,6 +426,8 @@ class MainActivity : Activity() {
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                // Many sites forbid pinch zoom; lift that restriction.
+                view.evaluateJavascript(ALLOW_ZOOM, null)
                 if (t.incognito || t.url.isEmpty()) return
                 store.addHistory(Page(view.title ?: url, url))
             }
@@ -406,6 +454,7 @@ class MainActivity : Activity() {
                 fullscreenDone = callback
                 view.setBackgroundColor(Color.BLACK)
                 root.addView(view)
+                applySystemBars()
             }
 
             override fun onHideCustomView() = exitFullscreen()
@@ -509,8 +558,12 @@ class MainActivity : Activity() {
             tabs.forEach { applyUserAgent(it) }
             if (tab.url.isNotEmpty()) tab.web.reload()
         }
+        add(R.drawable.i_fullscreen, "Pantalla completa") {
+            if (tab.url.isEmpty()) toast("Abre una página primero") else setImmersive(true)
+        }
+        list.addView(zoomRow())
         add(R.drawable.i_settings, "Configuración") { showSettings() }
-        add(R.drawable.ic_mars, "Establecer Astra como predeterminado") { makeDefault() }
+        add(R.drawable.mars_globe, "Establecer Astra como predeterminado") { makeDefault() }
 
         val actions = row()
         fun action(icon: Int, name: String, run: () -> Unit) = actions.addView(
@@ -527,10 +580,33 @@ class MainActivity : Activity() {
         card.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
         card.addView(actions)
         // Wraps to the content but shrinks (and scrolls) in landscape.
-        val height = minOf(dp(490), root.height - root.paddingTop - root.paddingBottom - dp(16))
+        val height = minOf(dp(590), root.height - root.paddingTop - root.paddingBottom - dp(16))
         scrim.addView(card, FrameLayout.LayoutParams(dp(310), height, Gravity.BOTTOM or Gravity.END)
             .apply { setMargins(dp(8), dp(8), dp(8), dp(8)) })
         showPanel(scrim)
+    }
+
+    private fun zoomRow() = row().apply {
+        setPadding(dp(18), 0, dp(8), 0)
+        val value = label("${store.textZoom}%", 15f).apply {
+            gravity = Gravity.CENTER
+            setOnClickListener { setZoom(100); text = "100%" }
+        }
+        fun step(sign: String, name: String, delta: Int) = label(sign, 24f).apply {
+            gravity = Gravity.CENTER
+            contentDescription = name
+            ripple()
+            setOnClickListener { setZoom(store.textZoom + delta); value.text = "${store.textZoom}%" }
+        }
+        addView(label("Zoom"), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(40) })
+        addView(step("−", "Alejar", -10), LinearLayout.LayoutParams(dp(48), dp(48)))
+        addView(value, LinearLayout.LayoutParams(dp(56), -2))
+        addView(step("+", "Acercar", 10), LinearLayout.LayoutParams(dp(48), dp(48)))
+    }
+
+    private fun setZoom(percent: Int) {
+        store.textZoom = percent
+        tabs.forEach { it.web.settings.textZoom = store.textZoom }
     }
 
     private fun showTabs() {
@@ -539,7 +615,7 @@ class MainActivity : Activity() {
             tabs.forEach { t ->
                 val line = row()
                 if (t === tab) line.round(CARD, 12)
-                val icon = if (t.incognito) R.drawable.i_incognito else R.drawable.ic_mars
+                val icon = if (t.incognito) R.drawable.i_incognito else R.drawable.mars_globe
                 line.addView(item(icon, t.title, t.url.ifEmpty { "Inicio" }) { closePanel(); select(tabs.indexOf(t)) },
                     LinearLayout.LayoutParams(0, -2, 1f))
                 line.addView(iconButton(R.drawable.i_close, "Cerrar pestaña") { closeTab(t); showTabs() })
@@ -579,11 +655,11 @@ class MainActivity : Activity() {
                         store.engine = names[i]; d.dismiss(); showSettings()
                     }.show()
             })
-            addView(item(R.drawable.ic_mars, "Navegador predeterminado") { makeDefault() })
+            addView(item(R.drawable.mars_globe, "Navegador predeterminado") { makeDefault() })
             addView(item(R.drawable.i_close, "Borrar datos de navegación", "Historial, cookies y caché") {
                 confirm("¿Borrar historial, cookies y caché? Se cerrarán tus sesiones.") { wipe() }
             })
-            addView(label("Astra 0.2", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
+            addView(label("Astra 0.3 · Imagen de Marte: NASA/JPL-Caltech", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
         })
     }
 
@@ -644,6 +720,7 @@ class MainActivity : Activity() {
         fullscreen = null
         fullscreenDone?.onCustomViewHidden()
         fullscreenDone = null
+        applySystemBars()
     }
 
     private fun back() {
@@ -655,6 +732,7 @@ class MainActivity : Activity() {
         when {
             fullscreen != null -> exitFullscreen()
             panel != null -> closePanel()
+            immersive -> setImmersive(false)
             address.hasFocus() -> hideKeyboard()
             tab.url.isNotEmpty() -> back()
             tabs.size > 1 -> closeTab(tab)

@@ -10,3 +10,5 @@ Navegador para Android (Kotlin + WebView).
 - Cookies de terceros bloqueadas y certificados inválidos rechazados
 
 Requiere Android 10 o superior.
+
+Imagen de Marte: cortesía de NASA/JPL-Caltech (mapa distribuido con Stellarium, renderizado como globo).

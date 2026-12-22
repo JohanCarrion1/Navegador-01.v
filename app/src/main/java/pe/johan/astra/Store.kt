@@ -20,6 +20,9 @@ class Store(context: Context) {
     var javascript: Boolean
         get() = prefs.getBoolean("js", true)
         set(v) = prefs.edit().putBoolean("js", v).apply()
+    var textZoom: Int
+        get() = prefs.getInt("zoom", 100)
+        set(v) = prefs.edit().putInt("zoom", v.coerceIn(50, 200)).apply()
     var blocked: Long
         get() = prefs.getLong("blocked", 0)
         set(v) = prefs.edit().putLong("blocked", v).apply()
