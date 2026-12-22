@@ -19,6 +19,13 @@ class CoreTest {
         }
     }
 
+    @Test fun hidesBarOnlyOnBraveResults() {
+        assertTrue(UrlUtils.hasOwnSearchBar("https://search.brave.com/search?q=YouTube"))
+        assertFalse(UrlUtils.hasOwnSearchBar("https://search.brave.com/"))
+        assertFalse(UrlUtils.hasOwnSearchBar("https://search.brave.com.evil.com/search?q=a"))
+        assertFalse(UrlUtils.hasOwnSearchBar("https://youtube.com/results?q=a"))
+    }
+
     @Test fun blocksAdDomainsOnly() {
         assertTrue(AdBlocker.isBlocked("stats.g.doubleclick.net"))
         assertFalse(AdBlocker.isBlocked("notdoubleclick.net"))

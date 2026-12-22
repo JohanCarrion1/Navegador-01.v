@@ -46,6 +46,7 @@ class MainActivity : Activity() {
 
     private lateinit var root: FrameLayout
     private lateinit var address: EditText
+    private lateinit var topBar: LinearLayout
     private lateinit var lock: ImageView
     private lateinit var progress: ProgressBar
     private lateinit var content: FrameLayout
@@ -101,9 +102,9 @@ class MainActivity : Activity() {
         root = FrameLayout(this).apply { setBackgroundColor(BAR) }
         val main = column()
 
-        val bar = row().apply { round(FIELD, 10); setPadding(dp(4), 0, dp(4), 0) }
+        topBar = row().apply { round(FIELD, 10); setPadding(dp(4), 0, dp(4), 0) }
         lock = ImageView(this).apply { setImageResource(R.drawable.ic_mars); scaleX = 1.7f; scaleY = 1.7f }
-        bar.addView(lock, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginStart = dp(4) })
+        topBar.addView(lock, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginStart = dp(4) })
         address = EditText(this).apply {
             hint = "Buscar o escribir una URL"
             setTextColor(TXT)
@@ -114,15 +115,16 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             imeOptions = EditorInfo.IME_ACTION_GO
             setSelectAllOnFocus(true)
+            setOnFocusChangeListener { _, _ -> updateTopBar() }
             setOnEditorActionListener { _, _, _ ->
                 val typed = text.toString()
                 if (typed.isNotBlank()) load(UrlUtils.resolve(typed, store.searchPrefix))
                 true
             }
         }
-        bar.addView(address, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
-        bar.addView(iconButton(R.drawable.i_shield, "Escudos") { showShields() })
-        main.addView(bar, LinearLayout.LayoutParams(-1, dp(46)).apply { setMargins(dp(8), dp(6), dp(8), dp(6)) })
+        topBar.addView(address, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        topBar.addView(iconButton(R.drawable.i_shield, "Escudos") { showShields() })
+        main.addView(topBar, LinearLayout.LayoutParams(-1, dp(46)).apply { setMargins(dp(8), dp(6), dp(8), dp(6)) })
 
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
         main.addView(progress, LinearLayout.LayoutParams(-1, dp(3)))
@@ -303,10 +305,17 @@ class MainActivity : Activity() {
         lock.scaleY = scale
         lock.contentDescription = if (secure) "Conexión cifrada" else "Sin cifrar"
         if (tab.url.startsWith("http://")) lock.setColorFilter(MARS) else lock.clearColorFilter()
+        updateTopBar()
+    }
+
+    private fun updateTopBar() {
+        val hide = UrlUtils.hasOwnSearchBar(tab.url) && !address.hasFocus()
+        topBar.visibility = if (hide) View.GONE else View.VISIBLE
     }
 
     private fun focusAddress() {
         closePanel()
+        topBar.visibility = View.VISIBLE
         address.requestFocus()
         address.selectAll()
         getSystemService(InputMethodManager::class.java).showSoftInput(address, 0)
@@ -574,7 +583,7 @@ class MainActivity : Activity() {
             addView(item(R.drawable.i_close, "Borrar datos de navegación", "Historial, cookies y caché") {
                 confirm("¿Borrar historial, cookies y caché? Se cerrarán tus sesiones.") { wipe() }
             })
-            addView(label("Astra 0.1", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
+            addView(label("Astra 0.2", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
         })
     }
 
@@ -646,6 +655,7 @@ class MainActivity : Activity() {
         when {
             fullscreen != null -> exitFullscreen()
             panel != null -> closePanel()
+            address.hasFocus() -> hideKeyboard()
             tab.url.isNotEmpty() -> back()
             tabs.size > 1 -> closeTab(tab)
             else -> @Suppress("DEPRECATION") super.onBackPressed()
