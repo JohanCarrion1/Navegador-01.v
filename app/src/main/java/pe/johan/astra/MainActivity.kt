@@ -166,7 +166,7 @@ class MainActivity : Activity() {
         // Floating controls shown only in full screen.
         exitPill = row().apply { round(Color.argb(190, 30, 30, 32), 26); visibility = View.GONE }
         exitPill.addView(iconButton(R.drawable.i_back, "Página anterior") { back() })
-        exitPill.addView(iconButton(R.drawable.i_fullscreen_exit, "Salir de pantalla completa") { setImmersive(false) })
+        exitPill.addView(iconButton(R.drawable.i_fullscreen_exit, "Salir de pantalla completa") { showImmersive(false) })
         root.addView(exitPill, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END)
             .apply { setMargins(0, 0, dp(12), dp(24)) })
         root.setOnApplyWindowInsetsListener { v, insets ->
@@ -250,7 +250,7 @@ class MainActivity : Activity() {
         tabs.forEachIndexed { i, t -> t.web.visibility = if (i == index && t.url.isNotEmpty()) View.VISIBLE else View.GONE }
         home.visibility = if (tab.url.isEmpty()) View.VISIBLE else View.GONE
         if (tab.url.isEmpty()) {
-            if (immersive) setImmersive(false)
+            if (immersive) showImmersive(false)
             refreshHome()
         }
         // Incognito pages are kept out of screenshots and the recent apps preview.
@@ -328,7 +328,7 @@ class MainActivity : Activity() {
         topBar.visibility = if (hide) View.GONE else View.VISIBLE
     }
 
-    private fun setImmersive(on: Boolean) {
+    private fun showImmersive(on: Boolean) {
         immersive = on
         bottomBar.visibility = if (on) View.GONE else View.VISIBLE
         exitPill.visibility = if (on) View.VISIBLE else View.GONE
@@ -559,7 +559,7 @@ class MainActivity : Activity() {
             if (tab.url.isNotEmpty()) tab.web.reload()
         }
         add(R.drawable.i_fullscreen, "Pantalla completa") {
-            if (tab.url.isEmpty()) toast("Abre una página primero") else setImmersive(true)
+            if (tab.url.isEmpty()) toast("Abre una página primero") else showImmersive(true)
         }
         list.addView(zoomRow())
         add(R.drawable.i_settings, "Configuración") { showSettings() }
@@ -732,7 +732,7 @@ class MainActivity : Activity() {
         when {
             fullscreen != null -> exitFullscreen()
             panel != null -> closePanel()
-            immersive -> setImmersive(false)
+            immersive -> showImmersive(false)
             address.hasFocus() -> hideKeyboard()
             tab.url.isNotEmpty() -> back()
             tabs.size > 1 -> closeTab(tab)
