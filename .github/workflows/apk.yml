@@ -17,8 +17,15 @@ jobs:
       # Same signing key between builds, so a new APK installs over the old one.
       - uses: actions/cache@v4
         with:
-          path: ~/.android/debug.keystore
-          key: astra-debug-keystore
+          path: ~/astra-signing
+          key: astra-signing-v1
+      - name: Create signing key if missing
+        run: |
+          mkdir -p ~/astra-signing
+          [ -f ~/astra-signing/debug.keystore ] || keytool -genkeypair -keystore ~/astra-signing/debug.keystore \
+            -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
+            -validity 10000 -dname "CN=Astra Debug"
+          echo "ASTRA_KEYSTORE=$HOME/astra-signing/debug.keystore" >> "$GITHUB_ENV"
       - run: gradle --no-daemon testDebugUnitTest assembleDebug
       - run: cp app/build/outputs/apk/debug/app-debug.apk Astra.apk
       - uses: actions/upload-artifact@v4

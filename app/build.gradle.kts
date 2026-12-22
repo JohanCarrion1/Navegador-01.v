@@ -13,6 +13,10 @@ android {
         versionCode = 2
         versionName = "0.2"
     }
+    // CI keeps one key between builds so new APKs install over old ones.
+    System.getenv("ASTRA_KEYSTORE")?.let { path ->
+        signingConfigs.getByName("debug") { storeFile = file(path) }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
