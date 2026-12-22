@@ -5,13 +5,15 @@ import android.graphics.*
 import android.view.View
 import kotlin.random.Random
 
-/** Background of the new tab page: stars and a Mars horizon. */
+/** Background of the new tab page: stars and the ringed planet. */
 class MarsView(context: Context) : View(context) {
     var incognito = false
         set(v) { field = v; invalidate() }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val globe = BitmapFactory.decodeResource(resources, R.drawable.mars_globe)
+    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+    }
+    private val globe = BitmapFactory.decodeResource(resources, R.drawable.planet_home)
 
     override fun onDraw(c: Canvas) {
         val w = width.toFloat()
@@ -24,9 +26,7 @@ class MarsView(context: Context) : View(context) {
         val r = Random(7)
         repeat(90) { c.drawCircle(r.nextFloat() * w, r.nextFloat() * h, 1f + r.nextFloat() * 2f, paint) }
         if (incognito) return
-        val cx = w * 0.5f
-        val cy = h * 0.72f
-        val rad = w * 0.34f
-        c.drawBitmap(globe, null, RectF(cx - rad, cy - rad, cx + rad, cy + rad), bitmapPaint)
+        val cy = h * 0.68f
+        c.drawBitmap(globe, null, RectF(0f, cy - w / 2, w, cy + w / 2), bitmapPaint)
     }
 }

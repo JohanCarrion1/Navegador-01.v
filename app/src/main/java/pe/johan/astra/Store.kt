@@ -17,6 +17,9 @@ class Store(context: Context) {
     var blockAds: Boolean
         get() = prefs.getBoolean("blockAds", true)
         set(v) = prefs.edit().putBoolean("blockAds", v).apply()
+    var background: Boolean
+        get() = prefs.getBoolean("background", true)
+        set(v) = prefs.edit().putBoolean("background", v).apply()
     var javascript: Boolean
         get() = prefs.getBoolean("js", true)
         set(v) = prefs.edit().putBoolean("js", v).apply()

@@ -26,6 +26,27 @@ class CoreTest {
         assertFalse(UrlUtils.hasOwnSearchBar("https://youtube.com/results?q=a"))
     }
 
+    private val filters = Filters.parse(sequenceOf(
+        "! comentario", "||ads.example^", "||cdn.example/banners/", "||track.example^\$third-party",
+        "@@||ads.example/ok/", "||popup.example^\$popup", "##.ad-box", "news.pe##.promo",
+        "news.pe#@#.ad-box", "##div{color:red}", "a.com##+js(nobab)",
+    ))
+
+    @Test fun appliesNetworkRules() {
+        assertTrue(filters.shouldBlock("x.ads.example", "/a.js", "news.pe"))
+        assertFalse(filters.shouldBlock("ads.example", "/ok/a.js", "news.pe"))
+        assertTrue(filters.shouldBlock("cdn.example", "/banners/1.png", "news.pe"))
+        assertFalse(filters.shouldBlock("cdn.example", "/app.js", "news.pe"))
+        assertFalse(filters.shouldBlock("track.example", "/", "www.track.example"))
+        assertFalse(filters.shouldBlock("popup.example", "/", "news.pe"))
+    }
+
+    @Test fun hidesElementsPerSite() {
+        assertEquals(".ad-box{display:none!important}", filters.css("otro.com"))
+        assertEquals(".promo{display:none!important}", filters.css("www.news.pe"))
+        assertEquals("example.com.pe", Filters.baseDomain("www.example.com.pe"))
+    }
+
     @Test fun blocksAdDomainsOnly() {
         assertTrue(AdBlocker.isBlocked("stats.g.doubleclick.net"))
         assertFalse(AdBlocker.isBlocked("notdoubleclick.net"))

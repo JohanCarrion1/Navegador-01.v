@@ -7,6 +7,7 @@ import android.app.DownloadManager
 import android.app.role.RoleManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -21,6 +22,7 @@ import android.view.inputmethod.InputMethodManager
 import android.webkit.*
 import android.widget.*
 import androidx.webkit.ProfileStore
+import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
@@ -28,11 +30,13 @@ import java.util.concurrent.atomic.AtomicLong
 
 private const val REQUEST_FILE = 1
 private const val REQUEST_ROLE = 2
+private const val REQUEST_NOTIFICATIONS = 3
 private const val PRIVATE_PROFILE = "incognito"
 private const val ALLOW_ZOOM = "(function(){var m=document.querySelector('meta[name=viewport]');" +
     "if(m)m.setAttribute('content','width=device-width, initial-scale=1, minimum-scale=0.5, maximum-scale=5, user-scalable=yes');})()"
 
-class Tab(val web: WebView, val incognito: Boolean) {
+class Tab(val web: AstraWebView, val incognito: Boolean) {
+    var scripts = listOf<ScriptHandler>()
     var url = ""          // empty = new tab page
     var title = "Nueva pestaña"
     @Volatile var javascriptHost = ""
@@ -52,6 +56,7 @@ class MainActivity : Activity() {
     private lateinit var bottomBar: LinearLayout
     private lateinit var exitPill: LinearLayout
     private var immersive = false
+    private var playing: Tab? = null
     private lateinit var lock: ImageView
     private lateinit var progress: ProgressBar
     private lateinit var content: FrameLayout
@@ -73,6 +78,8 @@ class MainActivity : Activity() {
         val saved = store.pages("tabs")
         saved.forEach { newTab(it.url, false, it.title) }
         if (tabs.isEmpty()) newTab("", false)
+        FilterLists.refresh(applicationContext)
+        setUpPlaybackControls()
         openIntent(intent)
     }
 
@@ -97,6 +104,9 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        PlaybackService.stop(this)
+        PlaybackService.onToggle = null
+        PlaybackService.onStop = null
         tabs.forEach { it.web.destroy() }
         super.onDestroy()
     }
@@ -108,7 +118,7 @@ class MainActivity : Activity() {
         val main = column()
 
         topBar = row().apply { round(FIELD, 10); setPadding(dp(4), 0, dp(4), 0) }
-        lock = ImageView(this).apply { setImageResource(R.drawable.mars_globe); scaleX = 0.9f; scaleY = 0.9f }
+        lock = ImageView(this).apply { setImageResource(R.drawable.planet); scaleX = 0.9f; scaleY = 0.9f }
         topBar.addView(lock, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginStart = dp(4) })
         address = EditText(this).apply {
             hint = "Buscar o escribir una URL"
@@ -311,7 +321,7 @@ class MainActivity : Activity() {
         address.setText(tab.url)
         val secure = tab.url.startsWith("https://")
         lock.setImageResource(when {
-            tab.url.isEmpty() -> R.drawable.mars_globe
+            tab.url.isEmpty() -> R.drawable.planet
             secure -> R.drawable.i_lock
             else -> R.drawable.i_shield
         })
@@ -373,7 +383,7 @@ class MainActivity : Activity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createTab(incognito: Boolean): Tab {
-        val web = WebView(this)
+        val web = AstraWebView(this)
         // Must happen before anything else touches the WebView.
         if (incognito && privateProfilesSupported()) WebViewCompat.setProfile(web, PRIVATE_PROFILE)
         val t = Tab(web, incognito)
@@ -394,13 +404,16 @@ class MainActivity : Activity() {
         }
         cookiesFor(t).setAcceptThirdPartyCookies(web, false)
         applyUserAgent(t)
+        applyScripts(t)
 
         web.webViewClient = object : WebViewClient() {
             // Runs on a background thread.
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 if (request.isForMainFrame || !store.blockAds) return null
                 val host = request.url.host
-                if (host == t.javascriptHost || !AdBlocker.isBlocked(host)) return null
+                if (host == null || host == t.javascriptHost) return null
+                val listed = FilterLists.filters?.shouldBlock(host, request.url.path ?: "", t.javascriptHost) == true
+                if (!listed && !AdBlocker.isBlocked(host)) return null
                 blocked.incrementAndGet()
                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
             }
@@ -425,7 +438,13 @@ class MainActivity : Activity() {
                 if (t === tab && !address.hasFocus()) showAddress()
             }
 
+            override fun onPageCommitVisible(view: WebView, url: String) = hideAds(view, url)
+
             override fun onPageFinished(view: WebView, url: String) {
+                hideAds(view, url)
+                // For phones whose WebView cannot run scripts at document start.
+                if (store.blockAds) view.evaluateJavascript(Scripts.SKIP_YOUTUBE_ADS, null)
+                if (store.background && t.scripts.isEmpty()) view.evaluateJavascript(Scripts.KEEP_PLAYING, null)
                 // Many sites forbid pinch zoom; lift that restriction.
                 view.evaluateJavascript(ALLOW_ZOOM, null)
                 if (t.incognito || t.url.isEmpty()) return
@@ -459,6 +478,17 @@ class MainActivity : Activity() {
 
             override fun onHideCustomView() = exitFullscreen()
 
+            override fun onPermissionRequest(request: PermissionRequest) {
+                val drm = PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                if (drm !in request.resources) return request.deny()
+                AlertDialog.Builder(this@MainActivity)
+                    .setMessage("${request.origin.host} quiere reproducir contenido protegido")
+                    .setNegativeButton("No permitir") { _, _ -> request.deny() }
+                    .setPositiveButton("Permitir") { _, _ -> request.grant(arrayOf(drm)) }
+                    .setOnCancelListener { request.deny() }
+                    .show()
+            }
+
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
                 fileCallback?.onReceiveValue(null)
                 fileCallback = callback
@@ -473,6 +503,62 @@ class MainActivity : Activity() {
         }
         web.setDownloadListener { url, agent, disposition, mime, _ -> confirmDownload(t, url, agent, disposition, mime) }
         return t
+    }
+
+    private fun hideAds(view: WebView, url: String) {
+        val host = Uri.parse(url).host ?: return
+        val css = if (store.blockAds) FilterLists.filters?.css(host) else null
+        if (css != null) view.evaluateJavascript(Scripts.style(css), null)
+    }
+
+    private fun applyScripts(t: Tab) {
+        t.web.keepPlaying = store.background
+        t.scripts.forEach { it.remove() }
+        t.scripts = emptyList()
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        val wanted = listOfNotNull(
+            Scripts.KEEP_PLAYING.takeIf { store.background },
+            Scripts.SKIP_YOUTUBE_ADS.takeIf { store.blockAds },
+        )
+        t.scripts = wanted.map { WebViewCompat.addDocumentStartJavaScript(t.web, it, setOf("*")) }
+    }
+
+    // ---------- background playback ----------
+
+    override fun onStop() {
+        super.onStop()
+        if (!store.background || isFinishing) return
+        // The visible tab first, then the rest.
+        findPlaying((listOf(tab) + tabs.filter { it !== tab }).iterator())
+    }
+
+    private fun findPlaying(candidates: Iterator<Tab>) {
+        if (!candidates.hasNext()) return
+        val t = candidates.next()
+        if (t.url.isEmpty()) return findPlaying(candidates)
+        t.web.evaluateJavascript(Scripts.IS_PLAYING) { result ->
+            if (result == "true") {
+                playing = t
+                PlaybackService.start(this, if (t.incognito) "Reproducción privada" else t.title)
+            } else findPlaying(candidates)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        PlaybackService.stop(this)
+        playing = null
+    }
+
+    private fun setUpPlaybackControls() {
+        PlaybackService.onToggle = { playing?.web?.evaluateJavascript(Scripts.TOGGLE_PLAY, null) }
+        PlaybackService.onStop = {
+            playing?.web?.evaluateJavascript("document.querySelectorAll('video,audio').forEach(function(m){m.pause()})", null)
+        }
+        if (Build.VERSION.SDK_INT >= 33 && store.background &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+        }
     }
 
     private fun openExternal(uri: Uri) {
@@ -563,7 +649,7 @@ class MainActivity : Activity() {
         }
         list.addView(zoomRow())
         add(R.drawable.i_settings, "Configuración") { showSettings() }
-        add(R.drawable.mars_globe, "Establecer Astra como predeterminado") { makeDefault() }
+        add(R.drawable.planet, "Establecer Astra como predeterminado") { makeDefault() }
 
         val actions = row()
         fun action(icon: Int, name: String, run: () -> Unit) = actions.addView(
@@ -615,7 +701,7 @@ class MainActivity : Activity() {
             tabs.forEach { t ->
                 val line = row()
                 if (t === tab) line.round(CARD, 12)
-                val icon = if (t.incognito) R.drawable.i_incognito else R.drawable.mars_globe
+                val icon = if (t.incognito) R.drawable.i_incognito else R.drawable.planet
                 line.addView(item(icon, t.title, t.url.ifEmpty { "Inicio" }) { closePanel(); select(tabs.indexOf(t)) },
                     LinearLayout.LayoutParams(0, -2, 1f))
                 line.addView(iconButton(R.drawable.i_close, "Cerrar pestaña") { closeTab(t); showTabs() })
@@ -655,11 +741,11 @@ class MainActivity : Activity() {
                         store.engine = names[i]; d.dismiss(); showSettings()
                     }.show()
             })
-            addView(item(R.drawable.mars_globe, "Navegador predeterminado") { makeDefault() })
+            addView(item(R.drawable.planet, "Navegador predeterminado") { makeDefault() })
             addView(item(R.drawable.i_close, "Borrar datos de navegación", "Historial, cookies y caché") {
                 confirm("¿Borrar historial, cookies y caché? Se cerrarán tus sesiones.") { wipe() }
             })
-            addView(label("Astra 0.3 · Imagen de Marte: NASA/JPL-Caltech", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
+            addView(label("Astra 0.4 · Filtros: EasyList, EasyPrivacy", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
         })
     }
 
@@ -673,7 +759,26 @@ class MainActivity : Activity() {
                 setPadding(dp(18), dp(14), dp(18), dp(14))
                 setOnCheckedChangeListener { _, on -> change(on); if (tab.url.isNotEmpty()) tab.web.reload() }
             })
-            toggle("Bloquear anuncios y rastreadores", store.blockAds) { store.blockAds = it }
+            toggle("Bloquear anuncios y rastreadores", store.blockAds) { on ->
+                store.blockAds = on
+                tabs.forEach { applyScripts(it) }
+            }
+            toggle("Reproducción en segundo plano", store.background) { on ->
+                store.background = on
+                tabs.forEach { applyScripts(it) }
+            }
+            val rules = FilterLists.filters?.size ?: 0
+            val date = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale("es", "PE")).format(java.util.Date(FilterLists.updatedAt))
+            addView(item(R.drawable.i_reload, "Actualizar listas de filtros",
+                if (rules == 0) "Aún sin descargar (lista básica activa)" else "$rules reglas · $date") {
+                toast("Actualizando listas…")
+                FilterLists.refresh(applicationContext, force = true) { ok ->
+                    runOnUiThread {
+                        toast(if (ok) "Listas actualizadas" else "No se pudieron actualizar todas las listas")
+                        if (!isDestroyed) showShields()
+                    }
+                }
+            })
             toggle("Permitir JavaScript", store.javascript) { on ->
                 store.javascript = on
                 tabs.forEach { it.web.settings.javaScriptEnabled = on }
