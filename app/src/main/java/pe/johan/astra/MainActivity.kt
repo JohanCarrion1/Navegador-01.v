@@ -1,0 +1,662 @@
+package pe.johan.astra
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.DownloadManager
+import android.app.role.RoleManager
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import android.net.http.SslError
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.text.InputType
+import android.view.*
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.webkit.*
+import android.widget.*
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicLong
+
+private const val REQUEST_FILE = 1
+private const val REQUEST_ROLE = 2
+private const val PRIVATE_PROFILE = "incognito"
+
+class Tab(val web: WebView, val incognito: Boolean) {
+    var url = ""          // empty = new tab page
+    var title = "Nueva pestaña"
+    @Volatile var javascriptHost = ""
+}
+
+class MainActivity : Activity() {
+    private lateinit var store: Store
+    private val tabs = mutableListOf<Tab>()
+    private var current = 0
+    private val tab get() = tabs[current]
+    private val blocked = AtomicLong()
+    private var desktop = false
+
+    private lateinit var root: FrameLayout
+    private lateinit var address: EditText
+    private lateinit var lock: ImageView
+    private lateinit var progress: ProgressBar
+    private lateinit var content: FrameLayout
+    private lateinit var home: FrameLayout
+    private lateinit var mars: MarsView
+    private lateinit var stats: LinearLayout
+    private lateinit var tabCount: TextView
+    private var panel: View? = null
+    private var fullscreen: View? = null
+    private var fullscreenDone: WebChromeClient.CustomViewCallback? = null
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        store = Store(this)
+        blocked.set(store.blocked)
+        buildUi()
+        clearPrivateData()
+        val saved = store.pages("tabs")
+        saved.forEach { newTab(it.url, false, it.title) }
+        if (tabs.isEmpty()) newTab("", false)
+        openIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openIntent(intent)
+    }
+
+    private fun openIntent(i: Intent?) {
+        val uri = i?.data ?: return
+        if (i.action == Intent.ACTION_VIEW && uri.scheme?.lowercase() in listOf("http", "https")) {
+            closePanel()
+            if (tab.url.isEmpty() && !tab.incognito) load(uri.toString()) else newTab(uri.toString(), false)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        store.blocked = blocked.get()
+        store.save("tabs", tabs.filter { !it.incognito }.map { Page(it.title, it.url) })
+        CookieManager.getInstance().flush()
+    }
+
+    override fun onDestroy() {
+        tabs.forEach { it.web.destroy() }
+        super.onDestroy()
+    }
+
+    // ---------- layout ----------
+
+    private fun buildUi() {
+        root = FrameLayout(this).apply { setBackgroundColor(BAR) }
+        val main = column()
+
+        val bar = row().apply { round(FIELD, 10); setPadding(dp(4), 0, dp(4), 0) }
+        lock = ImageView(this).apply { setImageResource(R.drawable.ic_mars); scaleX = 1.7f; scaleY = 1.7f }
+        bar.addView(lock, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginStart = dp(4) })
+        address = EditText(this).apply {
+            hint = "Buscar o escribir una URL"
+            setTextColor(TXT)
+            setHintTextColor(DIM)
+            textSize = 16f
+            setSingleLine()
+            background = null
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = EditorInfo.IME_ACTION_GO
+            setSelectAllOnFocus(true)
+            setOnEditorActionListener { _, _, _ ->
+                val typed = text.toString()
+                if (typed.isNotBlank()) load(UrlUtils.resolve(typed, store.searchPrefix))
+                true
+            }
+        }
+        bar.addView(address, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        bar.addView(iconButton(R.drawable.i_shield, "Escudos") { showShields() })
+        main.addView(bar, LinearLayout.LayoutParams(-1, dp(46)).apply { setMargins(dp(8), dp(6), dp(8), dp(6)) })
+
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
+        main.addView(progress, LinearLayout.LayoutParams(-1, dp(3)))
+
+        content = FrameLayout(this)
+        home = buildHome()
+        content.addView(home)
+        main.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val bottom = row()
+        fun slot(v: View) = bottom.addView(FrameLayout(this).apply {
+            addView(v, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER))
+        }, LinearLayout.LayoutParams(0, dp(54), 1f))
+        slot(iconButton(R.drawable.i_home, "Inicio") { goHome() })
+        slot(iconButton(R.drawable.i_bookmark, "Favoritos") { showPages("bookmarks", "Favoritos") })
+        slot(iconButton(R.drawable.i_search, "Buscar") { focusAddress() })
+        tabCount = label("1", 13f).apply {
+            gravity = Gravity.CENTER
+            contentDescription = "Pestañas"
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setStroke(dp(2), TXT); cornerRadius = dp(5).toFloat()
+            }
+        }
+        bottom.addView(FrameLayout(this).apply {
+            addView(tabCount, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+            ripple()
+            setOnClickListener { showTabs() }
+        }, LinearLayout.LayoutParams(0, dp(54), 1f))
+        slot(iconButton(R.drawable.i_more, "Menú") { showMenu() })
+        main.addView(bottom)
+
+        root.addView(main)
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout())
+                v.setPadding(i.left, i.top, i.right, i.bottom)
+                WindowInsets.CONSUMED
+            } else {
+                @Suppress("DEPRECATION")
+                v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
+                    insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+                @Suppress("DEPRECATION")
+                insets.consumeSystemWindowInsets()
+            }
+        }
+        setContentView(root)
+    }
+
+    private fun buildHome(): FrameLayout {
+        val frame = FrameLayout(this)
+        mars = MarsView(this)
+        frame.addView(mars)
+        val col = column().apply { setPadding(dp(12), dp(12), dp(12), dp(12)) }
+        stats = column().apply { round(Color.argb(190, 0, 0, 0), 14); setPadding(dp(14), dp(12), dp(14), dp(14)) }
+        col.addView(stats)
+        val shortcuts = row()
+        listOf(
+            Page("SENATI", "https://www.senati.edu.pe"), Page("ChatGPT", "https://chatgpt.com"),
+            Page("Google", "https://www.google.com"), Page("GitHub", "https://github.com"),
+            Page("YouTube", "https://m.youtube.com"),
+        ).forEach { p ->
+            val c = column().apply { gravity = Gravity.CENTER_HORIZONTAL; ripple(); setOnClickListener { load(p.url) } }
+            c.addView(label(p.title.take(1), 20f, MARS).apply { gravity = Gravity.CENTER; round(CARD, 26) },
+                LinearLayout.LayoutParams(dp(50), dp(50)))
+            c.addView(label(p.title, 12f).apply { gravity = Gravity.CENTER; setSingleLine() })
+            shortcuts.addView(c, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        col.addView(shortcuts, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(20) })
+        frame.addView(col)
+        return frame
+    }
+
+    private fun refreshHome() {
+        mars.incognito = tab.incognito
+        stats.removeAllViews()
+        if (tab.incognito) {
+            stats.addView(label("Pestaña de incógnito", 18f))
+            stats.addView(label("No se guarda historial. Tu operador y los sitios que visitas aún pueden verte.", 13f, DIM))
+            return
+        }
+        stats.addView(label("Estadísticas de privacidad", 14f))
+        val n = blocked.get()
+        val values = listOf(
+            (if (n >= 1000) "%.1fK".format(n / 1000.0) else "$n") to "Rastreadores y anuncios bloqueados",
+            "%.1f MB".format(n * 0.013) to "Datos ahorrados (est.)",
+            "${n * 50 / 1000} s" to "Tiempo ahorrado (est.)",
+        )
+        val r = LinearLayout(this)
+        values.forEachIndexed { i, (value, name) ->
+            val c = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
+            c.addView(label(value, 26f, if (i == 0) MARS else TXT))
+            c.addView(label(name, 12f).apply { gravity = Gravity.CENTER })
+            r.addView(c, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        stats.addView(r, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+    }
+
+    // ---------- tabs ----------
+
+    private fun newTab(url: String, incognito: Boolean, title: String? = null) {
+        val t = createTab(incognito)
+        if (title != null) t.title = title
+        tabs.add(t)
+        content.addView(t.web, 0)
+        select(tabs.lastIndex)
+        if (url.isNotEmpty()) load(url)
+    }
+
+    private fun select(index: Int) {
+        current = index
+        tabs.forEachIndexed { i, t -> t.web.visibility = if (i == index && t.url.isNotEmpty()) View.VISIBLE else View.GONE }
+        home.visibility = if (tab.url.isEmpty()) View.VISIBLE else View.GONE
+        if (tab.url.isEmpty()) refreshHome()
+        // Incognito pages are kept out of screenshots and the recent apps preview.
+        if (tab.incognito) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        progress.visibility = View.INVISIBLE
+        tabCount.text = "${tabs.size}"
+        showAddress()
+    }
+
+    private fun closeTab(t: Tab) {
+        val index = tabs.indexOf(t)
+        if (index < 0) return
+        tabs.removeAt(index)
+        content.removeView(t.web)
+        t.web.destroy()
+        if (t.incognito && tabs.none { it.incognito }) clearPrivateData()
+        if (tabs.isEmpty()) newTab("", false)
+        else select(if (current > index) current - 1 else current.coerceAtMost(tabs.lastIndex))
+    }
+
+    private fun privateProfilesSupported() = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+
+    private fun cookiesFor(t: Tab): CookieManager =
+        if (t.incognito && privateProfilesSupported()) WebViewCompat.getProfile(t.web).cookieManager
+        else CookieManager.getInstance()
+
+    private fun clearPrivateData() {
+        if (!privateProfilesSupported()) return
+        val p = ProfileStore.getInstance().getProfile(PRIVATE_PROFILE) ?: return
+        p.cookieManager.removeAllCookies(null)
+        p.webStorage.deleteAllData()
+        p.geolocationPermissions.clearAll()
+    }
+
+    private fun load(url: String) {
+        tab.url = url
+        tab.javascriptHost = Uri.parse(url).host ?: ""
+        tab.web.settings.javaScriptEnabled = store.javascript
+        home.visibility = View.GONE
+        tab.web.visibility = View.VISIBLE
+        tab.web.loadUrl(url)
+        hideKeyboard()
+        showAddress()
+    }
+
+    private fun goHome() {
+        closePanel()
+        tab.web.stopLoading()
+        tab.url = ""
+        tab.title = "Nueva pestaña"
+        hideKeyboard()
+        select(current)
+    }
+
+    private fun showAddress() {
+        address.clearFocus()
+        address.setText(tab.url)
+        val secure = tab.url.startsWith("https://")
+        lock.setImageResource(when {
+            tab.url.isEmpty() -> R.drawable.ic_mars
+            secure -> R.drawable.i_lock
+            else -> R.drawable.i_shield
+        })
+        val scale = if (tab.url.isEmpty()) 1.7f else 0.7f
+        lock.scaleX = scale
+        lock.scaleY = scale
+        lock.contentDescription = if (secure) "Conexión cifrada" else "Sin cifrar"
+        if (tab.url.startsWith("http://")) lock.setColorFilter(MARS) else lock.clearColorFilter()
+    }
+
+    private fun focusAddress() {
+        closePanel()
+        address.requestFocus()
+        address.selectAll()
+        getSystemService(InputMethodManager::class.java).showSoftInput(address, 0)
+    }
+
+    private fun hideKeyboard() {
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(root.windowToken, 0)
+        address.clearFocus()
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createTab(incognito: Boolean): Tab {
+        val web = WebView(this)
+        // Must happen before anything else touches the WebView.
+        if (incognito && privateProfilesSupported()) WebViewCompat.setProfile(web, PRIVATE_PROFILE)
+        val t = Tab(web, incognito)
+        web.visibility = View.GONE
+        web.settings.apply {
+            javaScriptEnabled = store.javascript
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            safeBrowsingEnabled = true
+            builtInZoomControls = true
+            displayZoomControls = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            if (incognito) cacheMode = WebSettings.LOAD_NO_CACHE
+        }
+        cookiesFor(t).setAcceptThirdPartyCookies(web, false)
+        applyUserAgent(t)
+
+        web.webViewClient = object : WebViewClient() {
+            // Runs on a background thread.
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                if (request.isForMainFrame || !store.blockAds) return null
+                val host = request.url.host
+                if (host == t.javascriptHost || !AdBlocker.isBlocked(host)) return null
+                blocked.incrementAndGet()
+                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val scheme = request.url.scheme?.lowercase()
+                if (scheme == "http" || scheme == "https") return false
+                if (request.hasGesture()) openExternal(request.url)
+                return true
+            }
+
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                if (t.url.isEmpty()) return
+                t.url = url
+                t.javascriptHost = Uri.parse(url).host ?: ""
+                if (t === tab) showAddress()
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                if (t.url.isEmpty() || !url.startsWith("http")) return
+                t.url = url
+                if (t === tab && !address.hasFocus()) showAddress()
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                if (t.incognito || t.url.isEmpty()) return
+                store.addHistory(Page(view.title ?: url, url))
+            }
+
+            // Invalid certificates are never accepted.
+            override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                handler.cancel()
+                toast("Certificado no válido: conexión bloqueada")
+            }
+        }
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, value: Int) {
+                if (t !== tab) return
+                progress.progress = value
+                progress.visibility = if (value < 100 && t.url.isNotEmpty()) View.VISIBLE else View.INVISIBLE
+            }
+
+            override fun onReceivedTitle(view: WebView, title: String) {
+                if (t.url.isNotEmpty()) t.title = title
+            }
+
+            override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                fullscreen = view
+                fullscreenDone = callback
+                view.setBackgroundColor(Color.BLACK)
+                root.addView(view)
+            }
+
+            override fun onHideCustomView() = exitFullscreen()
+
+            override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = callback
+                return try {
+                    startActivityForResult(params.createIntent(), REQUEST_FILE)
+                    true
+                } catch (e: ActivityNotFoundException) {
+                    fileCallback = null
+                    false
+                }
+            }
+        }
+        web.setDownloadListener { url, agent, disposition, mime, _ -> confirmDownload(t, url, agent, disposition, mime) }
+        return t
+    }
+
+    private fun openExternal(uri: Uri) {
+        try {
+            val i = if (uri.scheme == "intent") Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+                    else if (uri.scheme in listOf("mailto", "tel", "sms", "geo", "market", "whatsapp", "tg")) Intent(Intent.ACTION_VIEW, uri)
+                    else return
+            // A web page must not be able to pick a private component of another app.
+            i.addCategory(Intent.CATEGORY_BROWSABLE)
+            i.component = null
+            i.selector = null
+            startActivity(i)
+        } catch (e: Exception) {
+            toast("No hay una app para abrir este enlace")
+        }
+    }
+
+    private fun confirmDownload(t: Tab, url: String, agent: String, disposition: String?, mime: String?) {
+        if (!url.startsWith("http")) return toast("Este tipo de descarga aún no está soportado")
+        val name = URLUtil.guessFileName(url, disposition, mime)
+        AlertDialog.Builder(this).setTitle("¿Descargar archivo?").setMessage(name)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Descargar") { _, _ ->
+                val request = DownloadManager.Request(Uri.parse(url))
+                    .addRequestHeader("User-Agent", agent)
+                    .setMimeType(mime)
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+                cookiesFor(t).getCookie(url)?.let { request.addRequestHeader("Cookie", it) }
+                getSystemService(DownloadManager::class.java).enqueue(request)
+                toast("Descargando $name")
+            }.show()
+    }
+
+    private fun applyUserAgent(t: Tab) {
+        t.web.settings.userAgentString = if (desktop)
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+        else null
+    }
+
+    // ---------- menu and panels ----------
+
+    private fun showPanel(view: View) {
+        closePanel()
+        hideKeyboard()
+        panel = view
+        root.addView(view)
+    }
+
+    private fun closePanel() {
+        panel?.let { root.removeView(it) }
+        panel = null
+    }
+
+    private fun screen(title: String, body: LinearLayout.() -> Unit): View {
+        val page = column().apply { setBackgroundColor(BAR); isClickable = true }
+        val header = row()
+        header.addView(iconButton(R.drawable.i_back, "Volver") { closePanel() })
+        header.addView(label(title, 20f), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        page.addView(header)
+        page.addView(ScrollView(this).apply { addView(column().apply(body)) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        return page
+    }
+
+    private fun showMenu() {
+        val scrim = FrameLayout(this).apply { setOnClickListener { closePanel() } }
+        val list = column()
+        fun add(icon: Int, title: String, action: () -> Unit) =
+            list.addView(item(icon, title) { closePanel(); action() })
+        add(R.drawable.i_add, "Nueva pestaña") { newTab("", false) }
+        add(R.drawable.i_incognito, "Nueva pestaña de incógnito") {
+            if (privateProfilesSupported()) newTab("", true)
+            else toast("Actualiza Android System WebView para usar incógnito")
+        }
+        add(R.drawable.i_history, "Historial") { showPages("history", "Historial") }
+        add(R.drawable.i_download, "Descargas") {
+            startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+        }
+        add(R.drawable.i_bookmark, "Favoritos") { showPages("bookmarks", "Favoritos") }
+        add(R.drawable.i_star, "Añadir a favoritos") { bookmark() }
+        add(R.drawable.i_desktop, if (desktop) "Ver sitio para móvil" else "Ver sitio de escritorio") {
+            desktop = !desktop
+            tabs.forEach { applyUserAgent(it) }
+            if (tab.url.isNotEmpty()) tab.web.reload()
+        }
+        add(R.drawable.i_settings, "Configuración") { showSettings() }
+        add(R.drawable.ic_mars, "Establecer Astra como predeterminado") { makeDefault() }
+
+        val actions = row()
+        fun action(icon: Int, name: String, run: () -> Unit) = actions.addView(
+            iconButton(icon, name) { closePanel(); run() }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        action(R.drawable.i_back, "Atrás") { if (tab.url.isNotEmpty()) back() }
+        action(R.drawable.i_forward, "Adelante") { if (tab.url.isNotEmpty() && tab.web.canGoForward()) tab.web.goForward() }
+        action(R.drawable.i_share, "Compartir") {
+            if (tab.url.isNotEmpty()) startActivity(Intent.createChooser(
+                Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, tab.url), "Compartir"))
+        }
+        action(R.drawable.i_reload, "Recargar") { if (tab.url.isNotEmpty()) tab.web.reload() }
+
+        val card = column().apply { round(CARD, 22); isClickable = true; clipToOutline = true }
+        card.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        card.addView(actions)
+        // Wraps to the content but shrinks (and scrolls) in landscape.
+        val height = minOf(dp(490), root.height - root.paddingTop - root.paddingBottom - dp(16))
+        scrim.addView(card, FrameLayout.LayoutParams(dp(310), height, Gravity.BOTTOM or Gravity.END)
+            .apply { setMargins(dp(8), dp(8), dp(8), dp(8)) })
+        showPanel(scrim)
+    }
+
+    private fun showTabs() {
+        showPanel(screen("Pestañas (${tabs.size})") {
+            addView(item(R.drawable.i_add, "Nueva pestaña") { closePanel(); newTab("", false) })
+            tabs.forEach { t ->
+                val line = row()
+                if (t === tab) line.round(CARD, 12)
+                val icon = if (t.incognito) R.drawable.i_incognito else R.drawable.ic_mars
+                line.addView(item(icon, t.title, t.url.ifEmpty { "Inicio" }) { closePanel(); select(tabs.indexOf(t)) },
+                    LinearLayout.LayoutParams(0, -2, 1f))
+                line.addView(iconButton(R.drawable.i_close, "Cerrar pestaña") { closeTab(t); showTabs() })
+                addView(line)
+            }
+        })
+    }
+
+    private fun showPages(key: String, title: String) {
+        val pages = store.pages(key)
+        showPanel(screen(title) {
+            if (pages.isEmpty()) addView(label("Nada por aquí todavía.", 15f, DIM).apply { setPadding(dp(18), dp(18), dp(18), 0) })
+            else addView(item(R.drawable.i_close, "Borrar todo") {
+                confirm("¿Borrar $title?") { store.save(key, emptyList()); showPages(key, title) }
+            })
+            pages.forEach { p ->
+                val line = row()
+                line.addView(item(R.drawable.i_bookmark, p.title, p.url) { closePanel(); load(p.url) },
+                    LinearLayout.LayoutParams(0, -2, 1f))
+                line.addView(iconButton(R.drawable.i_close, "Eliminar") {
+                    store.save(key, pages - p); showPages(key, title)
+                })
+                addView(line)
+            }
+        })
+    }
+
+    private fun showSettings() {
+        showPanel(screen("Configuración") {
+            addView(label("Funciones", 13f, DIM).apply { setPadding(dp(18), dp(8), 0, dp(4)) })
+            addView(item(R.drawable.i_shield, "Escudos y privacidad", if (store.blockAds) "Activados" else "Desactivados") { showShields() })
+            addView(label("General", 13f, DIM).apply { setPadding(dp(18), dp(16), 0, dp(4)) })
+            addView(item(R.drawable.i_search, "Motor de búsqueda", store.engine) {
+                val names = UrlUtils.engines.keys.toTypedArray()
+                AlertDialog.Builder(this@MainActivity).setTitle("Motor de búsqueda")
+                    .setSingleChoiceItems(names, names.indexOf(store.engine)) { d, i ->
+                        store.engine = names[i]; d.dismiss(); showSettings()
+                    }.show()
+            })
+            addView(item(R.drawable.ic_mars, "Navegador predeterminado") { makeDefault() })
+            addView(item(R.drawable.i_close, "Borrar datos de navegación", "Historial, cookies y caché") {
+                confirm("¿Borrar historial, cookies y caché? Se cerrarán tus sesiones.") { wipe() }
+            })
+            addView(label("Astra 0.1", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
+        })
+    }
+
+    private fun showShields() {
+        showPanel(screen("Escudos y privacidad") {
+            fun toggle(title: String, value: Boolean, change: (Boolean) -> Unit) = addView(Switch(this@MainActivity).apply {
+                text = title
+                textSize = 16f
+                setTextColor(TXT)
+                isChecked = value
+                setPadding(dp(18), dp(14), dp(18), dp(14))
+                setOnCheckedChangeListener { _, on -> change(on); if (tab.url.isNotEmpty()) tab.web.reload() }
+            })
+            toggle("Bloquear anuncios y rastreadores", store.blockAds) { store.blockAds = it }
+            toggle("Permitir JavaScript", store.javascript) { on ->
+                store.javascript = on
+                tabs.forEach { it.web.settings.javaScriptEnabled = on }
+            }
+            addView(label("Siempre activo: cookies de terceros bloqueadas, certificados inválidos rechazados y navegación segura.",
+                13f, DIM).apply { setPadding(dp(18), dp(12), dp(18), 0) })
+        })
+    }
+
+    private fun bookmark() {
+        if (tab.url.isEmpty()) return toast("Abre una página primero")
+        val list = store.pages("bookmarks")
+        list.removeAll { it.url == tab.url }
+        list.add(0, Page(tab.title, tab.url))
+        store.save("bookmarks", list)
+        toast("Guardado en favoritos")
+    }
+
+    private fun wipe() {
+        store.save("history", emptyList())
+        CookieManager.getInstance().removeAllCookies(null)
+        WebStorage.getInstance().deleteAllData()
+        tabs.forEach { it.web.clearCache(true); it.web.clearHistory(); it.web.clearFormData() }
+        toast("Datos borrados")
+    }
+
+    private fun makeDefault() {
+        val roles = getSystemService(RoleManager::class.java)
+        if (roles.isRoleHeld(RoleManager.ROLE_BROWSER)) return toast("Astra ya es tu navegador predeterminado")
+        startActivityForResult(roles.createRequestRoleIntent(RoleManager.ROLE_BROWSER), REQUEST_ROLE)
+    }
+
+    // ---------- system ----------
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQUEST_FILE) {
+            fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data))
+            fileCallback = null
+        }
+    }
+
+    private fun exitFullscreen() {
+        fullscreen?.let { root.removeView(it) }
+        fullscreen = null
+        fullscreenDone?.onCustomViewHidden()
+        fullscreenDone = null
+    }
+
+    private fun back() {
+        if (tab.web.canGoBack()) tab.web.goBack() else goHome()
+    }
+
+    @Deprecated("Kept for Android 10-12")
+    override fun onBackPressed() {
+        when {
+            fullscreen != null -> exitFullscreen()
+            panel != null -> closePanel()
+            tab.url.isNotEmpty() -> back()
+            tabs.size > 1 -> closeTab(tab)
+            else -> @Suppress("DEPRECATION") super.onBackPressed()
+        }
+    }
+
+    private fun confirm(message: String, action: () -> Unit) {
+        AlertDialog.Builder(this).setMessage(message)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Borrar") { _, _ -> action() }.show()
+    }
+
+    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+}

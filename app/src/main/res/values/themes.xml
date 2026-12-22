@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.Astra" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#FF6B3D</item>
+        <item name="android:windowBackground">#1E1E20</item>
+        <item name="android:statusBarColor">#1E1E20</item>
+        <item name="android:navigationBarColor">#1E1E20</item>
+    </style>
+</resources>
