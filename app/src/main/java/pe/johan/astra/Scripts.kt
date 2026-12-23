@@ -17,7 +17,7 @@ object Scripts {
     ['blur','pagehide','freeze'].forEach(function(n){window.addEventListener(n,away,true);});
     document.hasFocus=function(){return true};
     // YouTube pauses with "are you still there?" when it sees no activity for a long time.
-    if(/(^|\\.)youtube\\.com$/.test(location.hostname))setInterval(function(){window._lact=Date.now()},60000);
+    if(/(^|\.)youtube\.com$/.test(location.hostname))setInterval(function(){window._lact=Date.now()},60000);
   } catch(e) {}
 })();
 """
