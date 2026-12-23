@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputType
 import android.view.*
 import android.view.inputmethod.EditorInfo
@@ -855,7 +856,7 @@ class MainActivity : Activity() {
             addView(item(R.drawable.i_close, "Borrar datos de navegación", "Historial, cookies y caché") {
                 confirm("¿Borrar historial, cookies y caché? Se cerrarán tus sesiones.") { wipe() }
             })
-            addView(label("Astra 0.7 · Filtros: EasyList, EasyPrivacy", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
+            addView(label("Astra 0.8 · Filtros: EasyList, EasyPrivacy", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
         })
     }
 
@@ -877,6 +878,9 @@ class MainActivity : Activity() {
                 store.background = on
                 tabs.forEach { applyScripts(it) }
             }
+            addView(item(R.drawable.i_settings, "Batería sin restricciones", "Evita que el celular corte la música: Batería → Sin restricciones") {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+            })
             val rules = FilterLists.filters?.size ?: 0
             val date = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale("es", "PE")).format(java.util.Date(FilterLists.updatedAt))
             addView(item(R.drawable.i_reload, "Actualizar listas de filtros",

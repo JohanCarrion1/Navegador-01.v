@@ -11,6 +11,7 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.IBinder
+import android.os.PowerManager
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
@@ -32,6 +33,7 @@ class PlaybackService : Service() {
     private lateinit var session: MediaSession
     private var art: Bitmap? = null
     private var artUrl = ""
+    private lateinit var wakeLock: PowerManager.WakeLock
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -49,6 +51,8 @@ class PlaybackService : Service() {
             override fun onStop() = quit()
         })
         session.isActive = true
+        wakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "astra:playback").apply { setReferenceCounted(false) }
         instance = this
     }
 
@@ -74,6 +78,8 @@ class PlaybackService : Service() {
     private fun render() {
         val now = current ?: NowPlaying("Astra", "", "", false, 0, 0)
         loadArt(now.artUrl)
+        // Without this the phone can sleep between two songs with the screen off.
+        if (now.playing) wakeLock.acquire(3 * 60 * 60 * 1000L) else if (wakeLock.isHeld) wakeLock.release()
         session.setMetadata(MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, now.title)
             .putString(MediaMetadata.METADATA_KEY_ARTIST, now.artist)
@@ -135,6 +141,7 @@ class PlaybackService : Service() {
 
     override fun onDestroy() {
         instance = null
+        if (wakeLock.isHeld) wakeLock.release()
         session.release()
         super.onDestroy()
     }

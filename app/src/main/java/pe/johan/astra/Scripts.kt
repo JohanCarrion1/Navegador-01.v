@@ -12,6 +12,12 @@ object Scripts {
     var stop=function(e){e.stopImmediatePropagation()};
     ['visibilitychange','webkitvisibilitychange'].forEach(function(n){
       document.addEventListener(n,stop,true); window.addEventListener(n,stop,true);});
+    // Only the page losing focus or being frozen, never events of elements inside it.
+    var away=function(e){if(e.target===window||e.target===document)e.stopImmediatePropagation()};
+    ['blur','pagehide','freeze'].forEach(function(n){window.addEventListener(n,away,true);});
+    document.hasFocus=function(){return true};
+    // YouTube pauses with "are you still there?" when it sees no activity for a long time.
+    if(/(^|\\.)youtube\\.com$/.test(location.hostname))setInterval(function(){window._lact=Date.now()},60000);
   } catch(e) {}
 })();
 """
