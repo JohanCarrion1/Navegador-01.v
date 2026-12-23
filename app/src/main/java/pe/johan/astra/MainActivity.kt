@@ -15,6 +15,8 @@ import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.*
 import android.view.inputmethod.EditorInfo
@@ -25,6 +27,7 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicLong
 
@@ -105,8 +108,8 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         PlaybackService.stop(this)
-        PlaybackService.onToggle = null
-        PlaybackService.onStop = null
+        PlaybackService.onCommand = null
+        watcher.removeCallbacks(watch)
         tabs.forEach { it.web.destroy() }
         super.onDestroy()
     }
@@ -130,7 +133,11 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             imeOptions = EditorInfo.IME_ACTION_GO
             setSelectAllOnFocus(true)
-            setOnFocusChangeListener { _, _ -> updateTopBar() }
+            setOnFocusChangeListener { _, focused ->
+                setText(if (focused) tab.url else shortAddress(tab.url))
+                if (focused) selectAll()
+                updateTopBar()
+            }
             setOnEditorActionListener { _, _, _ ->
                 val typed = text.toString()
                 if (typed.isNotBlank()) load(UrlUtils.resolve(typed, store.searchPrefix))
@@ -274,6 +281,7 @@ class MainActivity : Activity() {
     private fun closeTab(t: Tab) {
         val index = tabs.indexOf(t)
         if (index < 0) return
+        if (t === playing) stopPlayback()
         tabs.removeAt(index)
         content.removeView(t.web)
         t.web.destroy()
@@ -318,7 +326,7 @@ class MainActivity : Activity() {
 
     private fun showAddress() {
         address.clearFocus()
-        address.setText(tab.url)
+        address.setText(shortAddress(tab.url))
         val secure = tab.url.startsWith("https://")
         lock.setImageResource(when {
             tab.url.isEmpty() -> R.drawable.planet
@@ -332,6 +340,8 @@ class MainActivity : Activity() {
         if (tab.url.startsWith("http://")) lock.setColorFilter(MARS) else lock.clearColorFilter()
         updateTopBar()
     }
+
+    private fun shortAddress(url: String) = Uri.parse(url).host?.removePrefix("www.") ?: url
 
     private fun updateTopBar() {
         val hide = immersive || (UrlUtils.hasOwnSearchBar(tab.url) && !address.hasFocus())
@@ -518,6 +528,7 @@ class MainActivity : Activity() {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
         val wanted = listOfNotNull(
             Scripts.KEEP_PLAYING.takeIf { store.background },
+            Scripts.MEDIA_BRIDGE.takeIf { store.background },
             Scripts.SKIP_YOUTUBE_ADS.takeIf { store.blockAds },
         )
         t.scripts = wanted.map { WebViewCompat.addDocumentStartJavaScript(t.web, it, setOf("*")) }
@@ -525,36 +536,58 @@ class MainActivity : Activity() {
 
     // ---------- background playback ----------
 
-    override fun onStop() {
-        super.onStop()
-        if (!store.background || isFinishing) return
-        // The visible tab first, then the rest.
-        findPlaying((listOf(tab) + tabs.filter { it !== tab }).iterator())
-    }
-
-    private fun findPlaying(candidates: Iterator<Tab>) {
-        if (!candidates.hasNext()) return
-        val t = candidates.next()
-        if (t.url.isEmpty()) return findPlaying(candidates)
-        t.web.evaluateJavascript(Scripts.IS_PLAYING) { result ->
-            if (result == "true") {
-                playing = t
-                PlaybackService.start(this, if (t.incognito) "Reproducción privada" else t.title)
-            } else findPlaying(candidates)
+    // Checks the page every so often: simpler and safer than giving web pages a bridge into the app.
+    private val watcher = Handler(Looper.getMainLooper())
+    private val watch = object : Runnable {
+        override fun run() {
+            watchPlayback()
+            watcher.postDelayed(this, 1500)
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        PlaybackService.stop(this)
+    private fun watchPlayback() {
+        if (!store.background) return stopPlayback()
+        val visible = tab
+        readPlaying(visible) { now ->
+            if (now != null && now.playing) {
+                playing = visible
+                publish(visible, now)
+            } else {
+                val last = playing ?: return@readPlaying
+                readPlaying(last) { if (it == null) stopPlayback() else publish(last, it) }
+            }
+        }
+    }
+
+    private fun readPlaying(t: Tab, done: (NowPlaying?) -> Unit) {
+        if (t.url.isEmpty()) return done(null)
+        t.web.evaluateJavascript(Scripts.NOW_PLAYING) { result ->
+            if (t !in tabs) return@evaluateJavascript
+            done(runCatching {
+                val o = JSONObject(result)
+                NowPlaying(o.getString("title"), o.getString("artist"), o.getString("art"),
+                    o.getBoolean("playing"), o.getLong("position"), o.getLong("duration"))
+            }.getOrNull())
+        }
+    }
+
+    private fun publish(t: Tab, now: NowPlaying) {
+        // Incognito details stay off the lock screen.
+        PlaybackService.publish(this, if (t.incognito)
+            now.copy(title = "Reproducción privada", artist = "Astra", artUrl = "") else now)
+    }
+
+    private fun stopPlayback() {
+        if (playing == null) return
         playing = null
+        PlaybackService.stop(this)
     }
 
     private fun setUpPlaybackControls() {
-        PlaybackService.onToggle = { playing?.web?.evaluateJavascript(Scripts.TOGGLE_PLAY, null) }
-        PlaybackService.onStop = {
-            playing?.web?.evaluateJavascript("document.querySelectorAll('video,audio').forEach(function(m){m.pause()})", null)
+        PlaybackService.onCommand = { name, position ->
+            playing?.web?.evaluateJavascript(Scripts.command(name, position), null)
         }
+        watcher.post(watch)
         if (Build.VERSION.SDK_INT >= 33 && store.background &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
@@ -745,7 +778,7 @@ class MainActivity : Activity() {
             addView(item(R.drawable.i_close, "Borrar datos de navegación", "Historial, cookies y caché") {
                 confirm("¿Borrar historial, cookies y caché? Se cerrarán tus sesiones.") { wipe() }
             })
-            addView(label("Astra 0.4 · Filtros: EasyList, EasyPrivacy", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
+            addView(label("Astra 0.5 · Filtros: EasyList, EasyPrivacy", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
         })
     }
 
