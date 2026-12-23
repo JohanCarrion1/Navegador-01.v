@@ -42,8 +42,9 @@ class CoreTest {
     }
 
     @Test fun hidesElementsPerSite() {
-        assertEquals(".ad-box{display:none!important}", filters.css("otro.com"))
-        assertEquals(".promo{display:none!important}", filters.css("www.news.pe"))
+        assertEquals("", filters.genericCss())
+        assertEquals(".ad-box{display:none!important}", filters.siteCss("otro.com"))
+        assertEquals(".promo{display:none!important}", filters.siteCss("www.news.pe"))
         assertEquals("example.com.pe", Filters.baseDomain("www.example.com.pe"))
     }
 

@@ -13,13 +13,19 @@ object FilterLists {
         "https://easylist.to/easylist/easyprivacy.txt",
         "https://easylist-downloads.adblockplus.org/easylistspanish.txt",
     )
-    private const val MAX_AGE = 4L * 24 * 60 * 60 * 1000
+    private const val MAX_AGE = 3L * 24 * 60 * 60 * 1000
 
     @Volatile var filters: Filters? = null
         private set
     @Volatile var updatedAt = 0L
         private set
     @Volatile private var busy = false
+    /** Changes every time new rules are loaded. */
+    @Volatile var version = 0
+        private set
+    /** Script that hides ads before the page is first drawn. */
+    @Volatile var hideScript: String? = null
+        private set
 
     fun refresh(context: Context, force: Boolean = false, done: (Boolean) -> Unit = {}) {
         if (busy) return
@@ -47,7 +53,10 @@ object FilterLists {
     private fun load(files: List<File>) {
         val present = files.filter { it.exists() }
         if (present.isEmpty()) return
-        filters = Filters.parse(present.asSequence().flatMap { it.readLines().asSequence() })
+        val parsed = Filters.parse(present.asSequence().flatMap { it.readLines().asSequence() })
+        hideScript = Scripts.style(parsed.genericCss(), "astra-generic")
+        filters = parsed
+        version++
         updatedAt = present.minOf { it.lastModified() }
     }
 

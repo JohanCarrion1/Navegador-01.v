@@ -10,8 +10,8 @@ android {
         applicationId = "pe.johan.astra"
         minSdk = 29
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5"
+        versionCode = 6
+        versionName = "0.6"
     }
     // CI keeps one key between builds so new APKs install over old ones.
     System.getenv("ASTRA_KEYSTORE")?.let { path ->

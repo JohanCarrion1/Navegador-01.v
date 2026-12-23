@@ -40,6 +40,9 @@ private const val ALLOW_ZOOM = "(function(){var m=document.querySelector('meta[n
 
 class Tab(val web: AstraWebView, val incognito: Boolean) {
     var scripts = listOf<ScriptHandler>()
+    var siteScript: ScriptHandler? = null
+    var siteHost = ""
+    var filtersVersion = 0
     var url = ""          // empty = new tab page
     var title = "Nueva pestaña"
     @Volatile var javascriptHost = ""
@@ -180,14 +183,16 @@ class MainActivity : Activity() {
 
         root.addView(main)
 
-        // Floating controls shown only in full screen.
-        exitPill = row().apply { round(Color.argb(190, 30, 30, 32), 26); visibility = View.GONE }
+        // Shown only in full screen, while the status bar is pulled down.
+        exitPill = row().apply { round(Color.argb(235, 30, 30, 32), 0); visibility = View.GONE }
         exitPill.addView(iconButton(R.drawable.i_back, "Página anterior") { back() })
-        exitPill.addView(iconButton(R.drawable.i_fullscreen_exit, "Salir de pantalla completa") { showImmersive(false) })
-        root.addView(exitPill, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END)
-            .apply { setMargins(0, 0, dp(12), dp(24)) })
+        exitPill.addView(item(R.drawable.i_fullscreen_exit, "Salir de pantalla completa") { showImmersive(false) },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(exitPill, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+
         root.setOnApplyWindowInsetsListener { v, insets ->
             if (Build.VERSION.SDK_INT >= 30) {
+                if (immersive) showExitBar(insets.isVisible(WindowInsets.Type.statusBars()))
                 val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout())
                 v.setPadding(i.left, i.top, i.right, i.bottom)
                 WindowInsets.CONSUMED
@@ -197,6 +202,12 @@ class MainActivity : Activity() {
                     insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
                 @Suppress("DEPRECATION")
                 insets.consumeSystemWindowInsets()
+            }
+        }
+        if (Build.VERSION.SDK_INT < 30) {
+            @Suppress("DEPRECATION")
+            window.decorView.setOnSystemUiVisibilityChangeListener { flags ->
+                if (immersive) showExitBar(flags and View.SYSTEM_UI_FLAG_FULLSCREEN == 0)
             }
         }
         setContentView(root)
@@ -308,6 +319,7 @@ class MainActivity : Activity() {
         tab.url = url
         tab.javascriptHost = Uri.parse(url).host ?: ""
         tab.web.settings.javaScriptEnabled = store.javascript
+        prepareHiding(tab, tab.javascriptHost)
         home.visibility = View.GONE
         tab.web.visibility = View.VISIBLE
         tab.web.loadUrl(url)
@@ -351,24 +363,36 @@ class MainActivity : Activity() {
     private fun showImmersive(on: Boolean) {
         immersive = on
         bottomBar.visibility = if (on) View.GONE else View.VISIBLE
-        exitPill.visibility = if (on) View.VISIBLE else View.GONE
-        if (on) hideKeyboard()
+        exitPill.visibility = View.GONE
+        root.removeCallbacks(hideAgain)
+        if (on) { hideKeyboard(); toast("Desliza desde arriba para salir") }
         updateTopBar()
         applySystemBars()
     }
 
-    /** Hides the status and navigation bars in full screen; a swipe from the edge shows them briefly. */
+    private val hideAgain = Runnable { applySystemBars() }
+
+    private fun showExitBar(show: Boolean) {
+        exitPill.visibility = if (show) View.VISIBLE else View.GONE
+        root.removeCallbacks(hideAgain)
+        if (show) root.postDelayed(hideAgain, 4000)
+    }
+
+    /** Hides the status and navigation bars in full screen; a swipe from the edge brings them back. */
     private fun applySystemBars() {
         val hide = immersive || fullscreen != null
         if (Build.VERSION.SDK_INT >= 30) {
             window.insetsController?.let {
-                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                // In page full screen the bars must really appear, so the app notices and offers the exit.
+                it.systemBarsBehavior = if (immersive && fullscreen == null) 1 // BEHAVIOR_DEFAULT
+                    else WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 if (hide) it.hide(WindowInsets.Type.systemBars()) else it.show(WindowInsets.Type.systemBars())
             }
         } else {
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = if (hide)
-                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    (if (immersive && fullscreen == null) View.SYSTEM_UI_FLAG_IMMERSIVE else View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
             else 0
         }
     }
@@ -430,7 +454,10 @@ class MainActivity : Activity() {
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val scheme = request.url.scheme?.lowercase()
-                if (scheme == "http" || scheme == "https") return false
+                if (scheme == "http" || scheme == "https") {
+                    if (request.isForMainFrame) prepareHiding(t, request.url.host ?: "")
+                    return false
+                }
                 if (request.hasGesture()) openExternal(request.url)
                 return true
             }
@@ -439,6 +466,7 @@ class MainActivity : Activity() {
                 if (t.url.isEmpty()) return
                 t.url = url
                 t.javascriptHost = Uri.parse(url).host ?: ""
+                prepareHiding(t, t.javascriptHost)
                 if (t === tab) showAddress()
             }
 
@@ -515,21 +543,43 @@ class MainActivity : Activity() {
         return t
     }
 
+    private fun documentStart() = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+
+    /** Puts the current rules in place for the documents about to load. */
+    private fun prepareHiding(t: Tab, host: String) {
+        if (!documentStart()) return
+        if (t.filtersVersion != FilterLists.version) applyScripts(t)
+        if (!store.blockAds || host == t.siteHost) return
+        val css = FilterLists.filters?.siteCss(host) ?: return
+        t.siteScript?.remove()
+        t.siteHost = host
+        t.siteScript = if (css.isEmpty()) null
+            else WebViewCompat.addDocumentStartJavaScript(t.web, Scripts.style(css, "astra-site", host), setOf("*"))
+    }
+
+    // For what document start did not cover: redirects, first launch and old WebViews.
     private fun hideAds(view: WebView, url: String) {
         val host = Uri.parse(url).host ?: return
-        val css = if (store.blockAds) FilterLists.filters?.css(host) else null
-        if (css != null) view.evaluateJavascript(Scripts.style(css), null)
+        val filters = FilterLists.filters ?: return
+        if (!store.blockAds) return
+        view.evaluateJavascript(Scripts.style(filters.siteCss(host), "astra-site"), null)
+        if (!documentStart()) view.evaluateJavascript(Scripts.style(filters.genericCss(), "astra-generic"), null)
     }
 
     private fun applyScripts(t: Tab) {
         t.web.keepPlaying = store.background
         t.scripts.forEach { it.remove() }
         t.scripts = emptyList()
+        t.siteScript?.remove()
+        t.siteScript = null
+        t.siteHost = ""
+        t.filtersVersion = FilterLists.version
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
         val wanted = listOfNotNull(
             Scripts.KEEP_PLAYING.takeIf { store.background },
             Scripts.MEDIA_BRIDGE.takeIf { store.background },
             Scripts.SKIP_YOUTUBE_ADS.takeIf { store.blockAds },
+            FilterLists.hideScript?.takeIf { store.blockAds },
         )
         t.scripts = wanted.map { WebViewCompat.addDocumentStartJavaScript(t.web, it, setOf("*")) }
     }
@@ -581,6 +631,11 @@ class MainActivity : Activity() {
         if (playing == null) return
         playing = null
         PlaybackService.stop(this)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        FilterLists.refresh(applicationContext)
     }
 
     private fun setUpPlaybackControls() {
@@ -778,7 +833,7 @@ class MainActivity : Activity() {
             addView(item(R.drawable.i_close, "Borrar datos de navegación", "Historial, cookies y caché") {
                 confirm("¿Borrar historial, cookies y caché? Se cerrarán tus sesiones.") { wipe() }
             })
-            addView(label("Astra 0.5 · Filtros: EasyList, EasyPrivacy", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
+            addView(label("Astra 0.6 · Filtros: EasyList, EasyPrivacy", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
         })
     }
 

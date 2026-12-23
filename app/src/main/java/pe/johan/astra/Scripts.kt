@@ -16,19 +16,40 @@ object Scripts {
 })();
 """
 
-    /** YouTube serves video ads from its own domain, so lists cannot block them: skip them in the page. */
+    /**
+     * YouTube serves video ads from its own domain, so lists cannot block them. The ad entries are
+     * removed from the player data before the player reads it; anything that still slips through is
+     * hidden, muted and skipped.
+     */
     const val SKIP_YOUTUBE_ADS = """
 (function(){
   if(!/(^|\.)youtube\.com$/.test(location.hostname)||window.__astraYt)return; window.__astraYt=1;
+  function strip(o){
+    if(o&&typeof o==='object'){
+      [o,o.playerResponse].forEach(function(x){ if(x){delete x.adPlacements;delete x.playerAds;delete x.adSlots;} });
+    }
+    return o;
+  }
+  var parse=JSON.parse; JSON.parse=function(){return strip(parse.apply(this,arguments))};
+  var json=Response.prototype.json; Response.prototype.json=function(){return json.apply(this,arguments).then(strip)};
+  try{
+    var first=strip(window.ytInitialPlayerResponse);
+    Object.defineProperty(window,'ytInitialPlayerResponse',{configurable:true,get:function(){return first},set:function(v){first=strip(v)}});
+  }catch(e){}
   var s=document.createElement('style');
-  s.textContent='ytd-ad-slot-renderer,ad-slot-renderer,ytm-promoted-sparkles-web-renderer,ytm-promoted-video-renderer,ytm-companion-ad-renderer,#masthead-ad{display:none!important}';
+  s.textContent='.ad-showing video{opacity:0!important}ytd-ad-slot-renderer,ad-slot-renderer,ytm-promoted-sparkles-web-renderer,ytm-promoted-video-renderer,ytm-companion-ad-renderer,.ytp-ad-overlay-container,#masthead-ad{display:none!important}';
   document.documentElement.appendChild(s);
-  setInterval(function(){
+  var muted=null;
+  function skip(){
     var v=document.querySelector('.html5-video-player.ad-showing video');
-    if(v&&isFinite(v.duration))v.currentTime=v.duration;
+    if(!v){ if(muted){muted.muted=false;muted=null;} return; }
+    if(!v.muted){v.muted=true;muted=v;}
+    if(isFinite(v.duration))v.currentTime=v.duration;
     var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');
     if(b)b.click();
-  },500);
+  }
+  new MutationObserver(skip).observe(document.documentElement,{subtree:true,attributes:true,attributeFilter:['class']});
+  setInterval(skip,250);
 })();
 """
 
@@ -76,7 +97,10 @@ object Scripts {
 })('$name',${position / 1000.0})
 """
 
-    fun style(css: String) =
-        "(function(){var s=document.getElementById('astra-hide');if(!s){s=document.createElement('style');" +
-            "s.id='astra-hide';document.documentElement.appendChild(s);}s.textContent=${JSONObject.quote(css)};})()"
+    /** Adds or replaces a stylesheet; with [host], only on that site. */
+    fun style(css: String, id: String, host: String? = null): String {
+        val guard = if (host == null) "" else "if(location.hostname!==${JSONObject.quote(host)})return;"
+        return "(function(){${guard}var r=document.documentElement;if(!r)return;var s=document.getElementById('$id');" +
+            "if(!s){s=document.createElement('style');s.id='$id';r.appendChild(s);}s.textContent=${JSONObject.quote(css)};})();"
+    }
 }

@@ -26,11 +26,20 @@ class Filters private constructor() {
             map[h]?.any { (third || !it.thirdPartyOnly) && path.startsWith(it.path) } == true
         }
 
-    /** CSS that hides ad containers on the given page. One rule per selector: a bad one only loses itself. */
-    fun css(pageHost: String): String {
+    // Selectors with an exception somewhere cannot go in the shared stylesheet.
+    private val excepted by lazy { unhidden.values.flatten().toSet() }
+
+    private fun rules(selectors: Sequence<String>) = selectors.joinToString("") { "$it{display:none!important}" }
+
+    /** Hiding rules valid on every site. One rule per selector: a bad one only loses itself. */
+    fun genericCss() = rules(generic.asSequence().filter { it !in excepted })
+
+    /** Hiding rules that depend on the site, to be added to [genericCss]. */
+    fun siteCss(pageHost: String): String {
         val exceptions = suffixes(pageHost).flatMap { unhidden[it].orEmpty() }.toSet() + unhidden[""].orEmpty()
-        val selectors = generic.asSequence() + suffixes(pageHost).flatMap { specific[it].orEmpty().asSequence() }
-        return selectors.filter { it !in exceptions }.joinToString("") { "$it{display:none!important}" }
+        val own = suffixes(pageHost).flatMap { specific[it].orEmpty().asSequence() }
+        val restored = generic.asSequence().filter { it in excepted }
+        return rules((restored + own).filter { it !in exceptions })
     }
 
     private fun add(raw: String) {
