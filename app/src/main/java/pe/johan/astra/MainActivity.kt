@@ -42,6 +42,7 @@ class Tab(val web: AstraWebView, val incognito: Boolean) {
     var scripts = listOf<ScriptHandler>()
     var siteScript: ScriptHandler? = null
     var siteHost = ""
+    var leaving = false   // the user asked to go somewhere else
     var filtersVersion = 0
     var url = ""          // empty = new tab page
     var title = "Nueva pestaña"
@@ -63,6 +64,7 @@ class MainActivity : Activity() {
     private lateinit var exitPill: LinearLayout
     private var immersive = false
     private var playing: Tab? = null
+    private var audible = false
     private lateinit var lock: ImageView
     private lateinit var progress: ProgressBar
     private lateinit var content: FrameLayout
@@ -163,7 +165,7 @@ class MainActivity : Activity() {
         fun slot(v: View) = bottomBar.addView(FrameLayout(this).apply {
             addView(v, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER))
         }, LinearLayout.LayoutParams(0, dp(54), 1f))
-        slot(iconButton(R.drawable.i_home, "Inicio") { goHome() })
+        slot(iconButton(R.drawable.i_home, "Inicio") { homePressed() })
         slot(iconButton(R.drawable.i_bookmark, "Favoritos") { showPages("bookmarks", "Favoritos") })
         slot(iconButton(R.drawable.i_search, "Buscar") { focusAddress() })
         tabCount = label("1", 13f).apply {
@@ -316,6 +318,7 @@ class MainActivity : Activity() {
     }
 
     private fun load(url: String) {
+        tab.leaving = true
         tab.url = url
         tab.javascriptHost = Uri.parse(url).host ?: ""
         tab.web.settings.javaScriptEnabled = store.javascript
@@ -325,6 +328,12 @@ class MainActivity : Activity() {
         tab.web.loadUrl(url)
         hideKeyboard()
         showAddress()
+    }
+
+    private fun homePressed() {
+        closePanel()
+        // With music on, the home page opens in another tab so the song is not interrupted.
+        if (audible && tab === playing && tab.url.isNotEmpty()) newTab("", tab.incognito) else goHome()
     }
 
     private fun goHome() {
@@ -463,6 +472,7 @@ class MainActivity : Activity() {
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                t.leaving = false
                 if (t.url.isEmpty()) return
                 t.url = url
                 t.javascriptHost = Uri.parse(url).host ?: ""
@@ -525,6 +535,13 @@ class MainActivity : Activity() {
                     .setPositiveButton("Permitir") { _, _ -> request.grant(arrayOf(drm)) }
                     .setOnCancelListener { request.deny() }
                     .show()
+            }
+
+            override fun onJsBeforeUnload(view: WebView, url: String, message: String, result: JsResult): Boolean {
+                // Links tapped inside a page still ask, so half-filled forms are not lost by accident.
+                if (!t.leaving) return false
+                result.confirm()
+                return true
             }
 
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
@@ -601,10 +618,14 @@ class MainActivity : Activity() {
         readPlaying(visible) { now ->
             if (now != null && now.playing) {
                 playing = visible
+                audible = true
                 publish(visible, now)
             } else {
                 val last = playing ?: return@readPlaying
-                readPlaying(last) { if (it == null) stopPlayback() else publish(last, it) }
+                readPlaying(last) {
+                    audible = it?.playing == true
+                    if (it == null) stopPlayback() else publish(last, it)
+                }
             }
         }
     }
@@ -630,6 +651,7 @@ class MainActivity : Activity() {
     private fun stopPlayback() {
         if (playing == null) return
         playing = null
+        audible = false
         PlaybackService.stop(this)
     }
 
@@ -833,7 +855,7 @@ class MainActivity : Activity() {
             addView(item(R.drawable.i_close, "Borrar datos de navegación", "Historial, cookies y caché") {
                 confirm("¿Borrar historial, cookies y caché? Se cerrarán tus sesiones.") { wipe() }
             })
-            addView(label("Astra 0.6 · Filtros: EasyList, EasyPrivacy", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
+            addView(label("Astra 0.7 · Filtros: EasyList, EasyPrivacy", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
         })
     }
 
