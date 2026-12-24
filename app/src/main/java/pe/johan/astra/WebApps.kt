@@ -106,7 +106,14 @@ object WebApps {
 
     private fun decode(bytes: ByteArray): Bitmap? {
         val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-        return Bitmap.createScaledBitmap(b, 216, 216, true)
+        // Fit inside a square without stretching wide or tall logos.
+        val scale = 216f / maxOf(b.width, b.height)
+        val w = b.width * scale
+        val h = b.height * scale
+        val out = Bitmap.createBitmap(216, 216, Bitmap.Config.ARGB_8888)
+        Canvas(out).drawBitmap(b, null, RectF((216 - w) / 2, (216 - h) / 2, (216 + w) / 2, (216 + h) / 2),
+            Paint(Paint.FILTER_BITMAP_FLAG))
+        return out
     }
 
     private fun letter(name: String): Bitmap {
@@ -118,13 +125,14 @@ object WebApps {
         return b
     }
 
-    // Adaptive icons lose their outer third, so the site's icon is centred on a matching background.
+    // Only the central 216 of the 324 pixels are visible, so the logo is drawn smaller than that
+    // to leave the same margin as ordinary apps.
     private fun launcherPng(image: Bitmap, maskable: Boolean): ByteArray {
         val out = Bitmap.createBitmap(324, 324, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val corner = image.getPixel(2, 2)
         canvas.drawColor(if (Color.alpha(corner) < 250) Color.WHITE else corner)
-        val side = if (maskable) 264f else 224f
+        val side = if (maskable) 232f else 152f
         val from = (324 - side) / 2
         canvas.drawBitmap(image, null, RectF(from, from, from + side, from + side), Paint(Paint.FILTER_BITMAP_FLAG))
         return ByteArrayOutputStream().also { out.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
