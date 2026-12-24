@@ -9,7 +9,9 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebView
+import android.widget.Toast
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
@@ -43,8 +45,17 @@ object WebApps {
                     if (bitmap != null) { maskable = adaptive; break }
                 }
                 val image = bitmap ?: favicon ?: letter(found.name)
-                activity.runOnUiThread {
-                    if (!activity.isDestroyed) pin(activity, manager, found, image, maskable, standalone)
+                if (standalone) {
+                    val result = runCatching {
+                        Installer.install(activity.applicationContext, found.url, found.name, launcherPng(image, maskable))
+                    }
+                    result.exceptionOrNull()?.let {
+                        activity.runOnUiThread {
+                            Toast.makeText(activity, "No se pudo crear la app: ${it.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                } else activity.runOnUiThread {
+                    if (!activity.isDestroyed) pin(activity, manager, found, image, maskable)
                 }
             }
         }
@@ -107,12 +118,21 @@ object WebApps {
         return b
     }
 
-    private fun pin(activity: Activity, manager: ShortcutManager, found: Found, image: Bitmap, maskable: Boolean, standalone: Boolean) {
-        // Installed apps go without the Astra badge; plain shortcuts keep it, as Chrome's do.
-        if (standalone && AppWidget.pin(activity, found.name, found.url, image)) return
-        val target = if (standalone) WebAppActivity::class.java else MainActivity::class.java
-        val intent = Intent(activity, target).setAction(Intent.ACTION_VIEW).setData(Uri.parse(found.url))
-        val info = ShortcutInfo.Builder(activity, (if (standalone) "app:" else "link:") + found.url)
+    // Adaptive icons lose their outer third, so the site's icon is centred on a matching background.
+    private fun launcherPng(image: Bitmap, maskable: Boolean): ByteArray {
+        val out = Bitmap.createBitmap(324, 324, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val corner = image.getPixel(2, 2)
+        canvas.drawColor(if (Color.alpha(corner) < 250) Color.WHITE else corner)
+        val side = if (maskable) 264f else 224f
+        val from = (324 - side) / 2
+        canvas.drawBitmap(image, null, RectF(from, from, from + side, from + side), Paint(Paint.FILTER_BITMAP_FLAG))
+        return ByteArrayOutputStream().also { out.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    }
+
+    private fun pin(activity: Activity, manager: ShortcutManager, found: Found, image: Bitmap, maskable: Boolean) {
+        val intent = Intent(activity, MainActivity::class.java).setAction(Intent.ACTION_VIEW).setData(Uri.parse(found.url))
+        val info = ShortcutInfo.Builder(activity, "link:" + found.url)
             .setShortLabel(found.name)
             .setIcon(if (maskable) Icon.createWithAdaptiveBitmap(image) else Icon.createWithBitmap(image))
             .setIntent(intent)

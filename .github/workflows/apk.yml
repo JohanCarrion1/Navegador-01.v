@@ -27,6 +27,16 @@ jobs:
             -validity 10000 -dname "CN=Astra Debug"
           echo "ASTRA_KEYSTORE=$HOME/astra-signing/debug.keystore" >> "$GITHUB_ENV"
       - run: gradle --no-daemon testDebugUnitTest assembleDebug
+      - name: Check the site APK that Astra generates
+        run: |
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          APK=app/build/site-test.apk
+          "$BT/apksigner" verify --verbose --min-sdk-version 29 "$APK"
+          "$BT/zipalign" -c -v 4 "$APK"
+          "$BT/aapt2" dump badging "$APK" | tee badging.txt
+          grep -q "package: name='pe.johan.astra.site.a" badging.txt
+          grep -q "application-label:'Prueba Señal'" badging.txt
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$APK" | grep -F 'https://example.com/?a=1&b=ñ'
       - run: cp app/build/outputs/apk/debug/app-debug.apk Astra.apk
       - uses: actions/upload-artifact@v4
         with: { name: Astra-APK, path: Astra.apk }

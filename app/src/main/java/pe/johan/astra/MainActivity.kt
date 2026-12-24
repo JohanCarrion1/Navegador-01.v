@@ -527,7 +527,11 @@ open class MainActivity : Activity() {
 
             override fun onReceivedTitle(view: WebView, title: String) {
                 if (t.url.isNotEmpty()) t.title = title
-                if (isApp) setTaskDescription(ActivityManager.TaskDescription(title))
+                if (isApp) describeTask(title, view.favicon)
+            }
+
+            override fun onReceivedIcon(view: WebView, icon: Bitmap) {
+                if (isApp) describeTask(t.title, icon)
             }
 
             override fun onShowCustomView(view: View, callback: CustomViewCallback) {
@@ -878,7 +882,7 @@ open class MainActivity : Activity() {
             addView(item(R.drawable.i_close, "Borrar datos de navegación", "Historial, cookies y caché") {
                 confirm("¿Borrar historial, cookies y caché? Se cerrarán tus sesiones.") { wipe() }
             })
-            addView(label("Astra 0.10 · Filtros: EasyList, EasyPrivacy", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
+            addView(label("Astra 0.11 · Filtros: EasyList, EasyPrivacy", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
         })
     }
 
@@ -924,10 +928,19 @@ open class MainActivity : Activity() {
         })
     }
 
+    @Suppress("DEPRECATION")
+    private fun describeTask(title: String, icon: Bitmap?) =
+        setTaskDescription(ActivityManager.TaskDescription(title, icon))
+
     private fun addToHome(standalone: Boolean) {
         if (tab.url.isEmpty()) return toast("Abre una página primero")
         if (tab.incognito) return toast("No disponible en incógnito")
-        toast("Buscando el icono…")
+        if (standalone && !packageManager.canRequestPackageInstalls()) {
+            toast("Permite que Astra instale apps y vuelve a tocar Instalar app")
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            return
+        }
+        toast(if (standalone) "Creando la app…" else "Buscando el icono…")
         WebApps.add(this, tab.web, tab.url, tab.title, standalone)
     }
 
