@@ -8,6 +8,7 @@ Navegador para Android (Kotlin + WebView).
 - Bloqueo de anuncios con EasyList, EasyPrivacy y EasyList Spanish (se descargan en el teléfono)
 - Reproducción en segundo plano
 - Pantalla completa y zoom
+- Instalar sitios y crear accesos directos con su icono
 - Motor de búsqueda configurable
 - Cookies de terceros bloqueadas y certificados inválidos rechazados
 

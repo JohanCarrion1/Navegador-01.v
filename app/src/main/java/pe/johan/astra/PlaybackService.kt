@@ -99,7 +99,8 @@ class PlaybackService : Service() {
             PendingIntent.getService(this, 0, Intent(this, PlaybackService::class.java).setAction(command),
                 PendingIntent.FLAG_IMMUTABLE),
         ).build()
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val open = PendingIntent.getActivity(this, 0, openWindow ?: Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(now.title)
@@ -152,6 +153,7 @@ class PlaybackService : Service() {
         private var instance: PlaybackService? = null
         private var current: NowPlaying? = null
         var onCommand: ((String, Long) -> Unit)? = null
+        var openWindow: Intent? = null
 
         fun publish(context: Context, now: NowPlaying) {
             val before = current

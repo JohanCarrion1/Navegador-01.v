@@ -23,6 +23,9 @@ class Store(context: Context) {
     var javascript: Boolean
         get() = prefs.getBoolean("js", true)
         set(v) = prefs.edit().putBoolean("js", v).apply()
+    var desktop: Boolean
+        get() = prefs.getBoolean("desktop", false)
+        set(v) = prefs.edit().putBoolean("desktop", v).apply()
     var textZoom: Int
         get() = prefs.getInt("zoom", 100)
         set(v) = prefs.edit().putInt("zoom", v.coerceIn(50, 200)).apply()

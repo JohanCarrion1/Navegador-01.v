@@ -2,6 +2,7 @@ package pe.johan.astra
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.app.DownloadManager
 import android.app.role.RoleManager
@@ -33,6 +34,7 @@ import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicLong
 
 private const val REQUEST_FILE = 1
+private val blocked = AtomicLong()
 private const val REQUEST_ROLE = 2
 private const val REQUEST_NOTIFICATIONS = 3
 private const val PRIVATE_PROFILE = "incognito"
@@ -50,13 +52,15 @@ class Tab(val web: AstraWebView, val incognito: Boolean) {
     @Volatile var javascriptHost = ""
 }
 
-class MainActivity : Activity() {
+open class MainActivity : Activity() {
+    /** Start page when running as an installed site; null in the browser. */
+    protected open val appUrl: String? get() = null
+    private val isApp get() = appUrl != null
     private lateinit var store: Store
     private val tabs = mutableListOf<Tab>()
     private var current = 0
     private val tab get() = tabs[current]
-    private val blocked = AtomicLong()
-    private var desktop = false
+    private var desktop = false   // as applied to this window's pages
 
     private lateinit var root: FrameLayout
     private lateinit var address: EditText
@@ -81,20 +85,26 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = Store(this)
-        blocked.set(store.blocked)
+        blocked.set(maxOf(blocked.get(), store.blocked))
+        desktop = store.desktop
         buildUi()
-        clearPrivateData()
-        val saved = store.pages("tabs")
-        saved.forEach { newTab(it.url, false, it.title) }
-        if (tabs.isEmpty()) newTab("", false)
+        val start = appUrl
+        if (start != null) {
+            bottomBar.visibility = View.GONE
+            newTab(start, false)
+        } else {
+            clearPrivateData()
+            store.pages("tabs").forEach { newTab(it.url, false, it.title) }
+            if (tabs.isEmpty()) newTab("", false)
+        }
         FilterLists.refresh(applicationContext)
         setUpPlaybackControls()
-        openIntent(intent)
+        if (!isApp) openIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        openIntent(intent)
+        if (!isApp) openIntent(intent)
     }
 
     private fun openIntent(i: Intent?) {
@@ -108,13 +118,12 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         store.blocked = blocked.get()
-        store.save("tabs", tabs.filter { !it.incognito }.map { Page(it.title, it.url) })
+        if (!isApp) store.save("tabs", tabs.filter { !it.incognito }.map { Page(it.title, it.url) })
         CookieManager.getInstance().flush()
     }
 
     override fun onDestroy() {
-        PlaybackService.stop(this)
-        PlaybackService.onCommand = null
+        stopPlayback()
         watcher.removeCallbacks(watch)
         tabs.forEach { it.web.destroy() }
         super.onDestroy()
@@ -366,7 +375,10 @@ class MainActivity : Activity() {
     private fun shortAddress(url: String) = Uri.parse(url).host?.removePrefix("www.") ?: url
 
     private fun updateTopBar() {
-        val hide = immersive || (UrlUtils.hasOwnSearchBar(tab.url) && !address.hasFocus())
+        val home = appUrl?.let { Uri.parse(it).host }
+        val host = Uri.parse(tab.url).host
+        val inside = home != null && host != null && Filters.baseDomain(host) == Filters.baseDomain(home)
+        val hide = immersive || inside || (UrlUtils.hasOwnSearchBar(tab.url) && !address.hasFocus())
         topBar.visibility = if (hide) View.GONE else View.VISIBLE
     }
 
@@ -515,6 +527,7 @@ class MainActivity : Activity() {
 
             override fun onReceivedTitle(view: WebView, title: String) {
                 if (t.url.isNotEmpty()) t.title = title
+                if (isApp) setTaskDescription(ActivityManager.TaskDescription(title))
             }
 
             override fun onShowCustomView(view: View, callback: CustomViewCallback) {
@@ -644,6 +657,10 @@ class MainActivity : Activity() {
     }
 
     private fun publish(t: Tab, now: NowPlaying) {
+        PlaybackService.onCommand = { name, position ->
+            playing?.web?.evaluateJavascript(Scripts.command(name, position), null)
+        }
+        PlaybackService.openWindow = Intent(intent).setClass(this, javaClass)
         // Incognito details stay off the lock screen.
         PlaybackService.publish(this, if (t.incognito)
             now.copy(title = "Reproducción privada", artist = "Astra", artUrl = "") else now)
@@ -658,13 +675,15 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        tabs.forEach { it.web.settings.textZoom = store.textZoom }
+        if (desktop != store.desktop) {
+            desktop = store.desktop
+            tabs.forEach { applyUserAgent(it); if (it.url.isNotEmpty()) it.web.reload() }
+        }
         FilterLists.refresh(applicationContext)
     }
 
     private fun setUpPlaybackControls() {
-        PlaybackService.onCommand = { name, position ->
-            playing?.web?.evaluateJavascript(Scripts.command(name, position), null)
-        }
         watcher.post(watch)
         if (Build.VERSION.SDK_INT >= 33 && store.background &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -750,8 +769,11 @@ class MainActivity : Activity() {
         }
         add(R.drawable.i_bookmark, "Favoritos") { showPages("bookmarks", "Favoritos") }
         add(R.drawable.i_star, "Añadir a favoritos") { bookmark() }
+        add(R.drawable.i_download, "Instalar app") { addToHome(true) }
+        add(R.drawable.i_add, "Crear acceso directo") { addToHome(false) }
         add(R.drawable.i_desktop, if (desktop) "Ver sitio para móvil" else "Ver sitio de escritorio") {
             desktop = !desktop
+            store.desktop = desktop
             tabs.forEach { applyUserAgent(it) }
             if (tab.url.isNotEmpty()) tab.web.reload()
         }
@@ -760,7 +782,7 @@ class MainActivity : Activity() {
         }
         list.addView(zoomRow())
         add(R.drawable.i_settings, "Configuración") { showSettings() }
-        add(R.drawable.planet, "Establecer Astra como predeterminado") { makeDefault() }
+        add(R.drawable.planet, "Usar Astra por defecto") { makeDefault() }
 
         val actions = row()
         fun action(icon: Int, name: String, run: () -> Unit) = actions.addView(
@@ -856,7 +878,7 @@ class MainActivity : Activity() {
             addView(item(R.drawable.i_close, "Borrar datos de navegación", "Historial, cookies y caché") {
                 confirm("¿Borrar historial, cookies y caché? Se cerrarán tus sesiones.") { wipe() }
             })
-            addView(label("Astra 0.8 · Filtros: EasyList, EasyPrivacy", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
+            addView(label("Astra 0.9 · Filtros: EasyList, EasyPrivacy", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
         })
     }
 
@@ -902,6 +924,13 @@ class MainActivity : Activity() {
         })
     }
 
+    private fun addToHome(standalone: Boolean) {
+        if (tab.url.isEmpty()) return toast("Abre una página primero")
+        if (tab.incognito) return toast("No disponible en incógnito")
+        toast("Buscando el icono…")
+        WebApps.add(this, tab.web, tab.url, tab.title, standalone)
+    }
+
     private fun bookmark() {
         if (tab.url.isEmpty()) return toast("Abre una página primero")
         val list = store.pages("bookmarks")
@@ -943,7 +972,11 @@ class MainActivity : Activity() {
     }
 
     private fun back() {
-        if (tab.web.canGoBack()) tab.web.goBack() else goHome()
+        when {
+            tab.web.canGoBack() -> tab.web.goBack()
+            isApp -> moveTaskToBack(true)
+            else -> goHome()
+        }
     }
 
     @Deprecated("Kept for Android 10-12")
