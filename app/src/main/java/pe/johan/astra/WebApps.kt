@@ -30,7 +30,6 @@ object WebApps {
 
     fun add(activity: Activity, web: WebView, pageUrl: String, title: String, standalone: Boolean) {
         val manager = activity.getSystemService(ShortcutManager::class.java)
-        if (!manager.isRequestPinShortcutSupported) return
         val agent = web.settings.userAgentString
         val favicon = web.favicon
         // Without JavaScript this yields null and the defaults below are used.
@@ -109,6 +108,8 @@ object WebApps {
     }
 
     private fun pin(activity: Activity, manager: ShortcutManager, found: Found, image: Bitmap, maskable: Boolean, standalone: Boolean) {
+        // Installed apps go without the Astra badge; plain shortcuts keep it, as Chrome's do.
+        if (standalone && AppWidget.pin(activity, found.name, found.url, image)) return
         val target = if (standalone) WebAppActivity::class.java else MainActivity::class.java
         val intent = Intent(activity, target).setAction(Intent.ACTION_VIEW).setData(Uri.parse(found.url))
         val info = ShortcutInfo.Builder(activity, (if (standalone) "app:" else "link:") + found.url)
@@ -116,6 +117,6 @@ object WebApps {
             .setIcon(if (maskable) Icon.createWithAdaptiveBitmap(image) else Icon.createWithBitmap(image))
             .setIntent(intent)
             .build()
-        manager.requestPinShortcut(info, null)
+        if (manager.isRequestPinShortcutSupported) manager.requestPinShortcut(info, null)
     }
 }

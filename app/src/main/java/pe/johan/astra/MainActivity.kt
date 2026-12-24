@@ -878,7 +878,7 @@ open class MainActivity : Activity() {
             addView(item(R.drawable.i_close, "Borrar datos de navegación", "Historial, cookies y caché") {
                 confirm("¿Borrar historial, cookies y caché? Se cerrarán tus sesiones.") { wipe() }
             })
-            addView(label("Astra 0.9 · Filtros: EasyList, EasyPrivacy", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
+            addView(label("Astra 0.10 · Filtros: EasyList, EasyPrivacy", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
         })
     }
 

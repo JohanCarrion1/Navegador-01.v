@@ -37,6 +37,17 @@
             android:documentLaunchMode="intoExisting"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode|density"
             android:windowSoftInputMode="adjustResize" />
+        <receiver
+            android:name=".AppWidget"
+            android:exported="false"
+            android:label="App de Astra">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_app_info" />
+        </receiver>
         <service
             android:name=".PlaybackService"
             android:exported="false"
