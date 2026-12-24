@@ -664,7 +664,12 @@ open class MainActivity : Activity() {
         PlaybackService.onCommand = { name, position ->
             playing?.web?.evaluateJavascript(Scripts.command(name, position), null)
         }
-        PlaybackService.openWindow = Intent(intent).setClass(this, javaClass)
+        // An installed site lives in its own app's task, so the notification reopens that app.
+        PlaybackService.openWindow = appUrl?.let { url ->
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                .setClassName(ApkMaker.packageFor(url), "pe.johan.shell.Launch")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        } ?: Intent(this, MainActivity::class.java)
         // Incognito details stay off the lock screen.
         PlaybackService.publish(this, if (t.incognito)
             now.copy(title = "Reproducción privada", artist = "Astra", artUrl = "") else now)
@@ -882,7 +887,7 @@ open class MainActivity : Activity() {
             addView(item(R.drawable.i_close, "Borrar datos de navegación", "Historial, cookies y caché") {
                 confirm("¿Borrar historial, cookies y caché? Se cerrarán tus sesiones.") { wipe() }
             })
-            addView(label("Astra 0.12 · Filtros: EasyList, EasyPrivacy", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
+            addView(label("Astra 0.13 · Filtros: EasyList, EasyPrivacy", 13f, DIM).apply { setPadding(dp(18), dp(24), 0, dp(18)) })
         })
     }
 

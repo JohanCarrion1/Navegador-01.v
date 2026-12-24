@@ -35,7 +35,6 @@
         <activity
             android:name=".WebAppActivity"
             android:exported="true"
-            android:documentLaunchMode="intoExisting"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode|density"
             android:windowSoftInputMode="adjustResize" />
         <receiver android:name=".InstallReceiver" android:exported="false" />
